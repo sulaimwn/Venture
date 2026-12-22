@@ -57,7 +57,7 @@ file(GLOB_RECURSE venture_sdl_java_files CONFIGURE_DEPENDS ${venture_sdl_java}/*
 include(ExternalProject)
 set(venture_a32_dir ${CMAKE_BINARY_DIR}/armeabi-v7a)
 set(venture_a32_libraries ovrplatformloader vrapi vrintegrationloader venture_platform_alias openxr_loader venture_quest_layer venture_legacy_abi
-  venture_gles)
+  venture_gles venture_phone_runtime)
 if(VENTURE_TEST_FIXED_POSE)
   set(venture_audit_target venture_xr_audit)
   list(APPEND venture_a32_libraries venture_xr_audit)
@@ -103,14 +103,15 @@ ExternalProject_Add(venture_game_libraries_a32
   CMAKE_GENERATOR Ninja
   CMAKE_CACHE_ARGS ${venture_a32_cache}
   BUILD_COMMAND ${CMAKE_COMMAND} --build <BINARY_DIR> --target venture_platform_loader venture_vrapi venture_vrintegration
-    venture_platform_alias venture_openxr_loader venture_quest_layer venture_gles ${venture_audit_target}
+    venture_platform_alias venture_openxr_loader venture_quest_layer venture_gles venture_phone_runtime ${venture_audit_target}
     venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader
   INSTALL_COMMAND ""
   BUILD_ALWAYS ON
   BUILD_BYPRODUCTS ${venture_a32_outputs} ${venture_a32_test_game}
   USES_TERMINAL_BUILD ON)
 set(venture_a32_assets)
-foreach(name ovrplatformloader vrapi vrintegrationloader openxr_loader venture_quest_layer venture_legacy_abi venture_gles)
+foreach(name ovrplatformloader vrapi vrintegrationloader openxr_loader venture_quest_layer venture_legacy_abi venture_gles
+    venture_phone_runtime)
   list(APPEND venture_a32_assets --asset game/lib/armeabi-v7a/lib${name}.so=${venture_a32_dir}/bin/lib${name}.so)
 endforeach()
 list(APPEND venture_a32_assets
@@ -139,6 +140,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrapi>=$<TARGET_FILE:venture_vrapi>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrintegration>=$<TARGET_FILE:venture_vrintegration>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_gles>=$<TARGET_FILE:venture_gles>
+    --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_phone_runtime>=$<TARGET_FILE:venture_phone_runtime>
     --asset game/platform_alias.so=$<TARGET_FILE:venture_platform_alias>
     ${venture_a32_assets}
     --strip ${CMAKE_STRIP}
@@ -154,7 +156,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
   DEPENDS venture venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
-    venture_gles
+    venture_gles venture_phone_runtime
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
     ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}
@@ -206,6 +208,32 @@ foreach(abi arm64-v8a armeabi-v7a)
   list(APPEND venture_test_game_apks ${apk})
 endforeach()
 add_custom_target(venture_test_game_apks DEPENDS ${venture_test_game_apks})
+# The OpenXR games of tools/android/phone_play_test.py.
+set(venture_phone_game_apks)
+foreach(api gles vulkan)
+  set(SUFFIX ${api})
+  set(phone_game_dir ${CMAKE_BINARY_DIR}/phone_game/${api})
+  configure_file(${PROJECT_SOURCE_DIR}/tests/android/phone_game/AndroidManifest.xml ${phone_game_dir}/AndroidManifest.xml @ONLY)
+  set(apk ${CMAKE_BINARY_DIR}/phone_game/phonegame-${api}.apk)
+  add_custom_command(OUTPUT ${apk}
+    COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+      --build-tools ${VENTURE_ANDROID_BUILD_TOOLS}
+      --android-jar ${VENTURE_ANDROID_JAR}
+      --java-home ${VENTURE_ANDROID_JAVA_HOME}
+      --manifest ${phone_game_dir}/AndroidManifest.xml
+      --res ${venture_test_game_dir}/res
+      --abi arm64-v8a --lib $<TARGET_FILE:venture_phone_game_${api}> --lib $<TARGET_FILE:venture_phone_game_loader>
+      --strip ${CMAKE_STRIP}
+      --min-sdk 29 --target-sdk 32 --version 1.0
+      --work ${phone_game_dir}/work
+      --out ${apk}
+    DEPENDS venture_phone_game_${api} venture_phone_game_loader ${PROJECT_SOURCE_DIR}/tests/android/phone_game/AndroidManifest.xml
+      ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
+    COMMENT "Packaging the ${api} phone game"
+    VERBATIM)
+  list(APPEND venture_phone_game_apks ${apk})
+endforeach()
+add_custom_target(venture_phone_game_apks DEPENDS ${venture_phone_game_apks})
 # The tools that sign them, for headset_play_test.py --direct, which signs a
 # game adapted on the PC.
 file(GENERATE OUTPUT ${venture_test_game_dir}/tools.json CONTENT

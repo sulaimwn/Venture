@@ -121,6 +121,36 @@ void complete_launch_markers(HostProfile& host, std::string_view manufacturer,
   }
 }
 
+bool is_phone(const HostProfile& host, bool touchscreen, bool own_runtime) {
+  // A phone's apps share markers too (a browser's categories): only a headset's shell starts these.
+  const auto starts_vr = [](std::string_view name) {
+    return name == "com.oculus.intent.category.VR" || name == "com.picovr.intent.category.VR" ||
+           name == "org.khronos.openxr.intent.category.IMMERSIVE_HMD";
+  };
+  const auto marks_vr = [](const auto& entry) {
+    return entry.first == "pvr.app.type" || entry.first == "com.pimax.vr.application.mode";
+  };
+  return touchscreen && !own_runtime && !host.vrapi && !host.platform_service && !host.own_identity &&
+         host.xr_system_libraries.empty() && std::ranges::none_of(host.launch_categories, starts_vr) &&
+         std::ranges::none_of(host.launch_metadata, marks_vr);
+}
+HostProfile on_phone_screen(HostProfile host) {
+  host.phone_screen = true;
+  host.vrapi = false;
+  host.launch_categories.clear();
+  host.launch_metadata.clear();
+  host.xr_system_libraries.clear();
+  host.xr_permissions.clear();
+  host.xr_api_major = 1;
+  host.xr_api_minor = 1;
+  host.xr_extensions = {
+#define PHONE_EXTENSION(name, version) {#name, version},
+#include "phone_runtime/extensions.inc"
+#undef PHONE_EXTENSION
+  };
+  return host;
+}
+
 bool presents_headset(const HostProfile& host, std::string_view identity) {
   if (host.vrapi || identity == "device") return false;
   return identity == "headset" || !host.own_identity;
@@ -279,6 +309,9 @@ Plan plan(const ApkProfile& apk, const HostProfile& host) {
         !host.xr_extensions.contains("XR_KHR_vulkan_enable") &&
         !host.xr_extensions.contains("XR_KHR_vulkan_enable2"))
       out.blockers.push_back("The headset's OpenXR runtime offers neither OpenGL ES nor Vulkan rendering.");
+    out.phone_runtime = host.phone_screen;
+    if (host.phone_screen && !out.supplies_xr_loader())
+      out.blockers.push_back("This game brings its own way to reach a headset, which Venture cannot show on this screen.");
     // The Android loader interface belongs to the device; Venture answers the
     // Quest extensions its runtime lacks, as the PC runtime does.
     const bool a64 = out.execution == Execution::native && out.abi == kArm64;
@@ -455,6 +488,7 @@ std::vector<std::uint8_t> adapt_manifest(std::span<const std::uint8_t> xml, cons
         queries.children.push_back(named("package", std::string(kVenturePackage)));
     }
     for (const auto& name : plan.xr_permissions) permission(name);
+    if (plan.phone_runtime) permission("android.permission.VIBRATE");
     if (khronos_loader) {
       permission(kOpenXrPermission);
       permission(kOpenXrSystemPermission);
@@ -518,6 +552,12 @@ std::vector<std::uint8_t> adapt_manifest(std::span<const std::uint8_t> xml, cons
     if (!entry) entry = &application->children.emplace_back(named("meta-data", key));
     entry->set(kValueId, "value", value);
   }
+  // A phone has none of a headset's shared libraries. Android refuses to
+  // install a game that requires one.
+  if (plan.phone_runtime)
+    for (auto& child : application->children)
+      if (!child.text && (child.name == "uses-library" || child.name == "uses-native-library"))
+        child.set_value(kRequiredId, "required", axml::kBoolean, 0);
   for (const auto& library : plan.native_libraries) {
     const bool declared = std::ranges::any_of(application->children, [&](const axml::Node& c) {
       return !c.text && c.name == "uses-native-library" && attribute_text(c, kNameId, "name") == library;

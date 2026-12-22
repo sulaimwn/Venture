@@ -1949,6 +1949,7 @@ void Core::launch_game(std::string_view id, std::string_view requested,
                         {"headset", settings_.emulated_for(game_id).headset},
                         {"controller", settings_.emulated_for(game_id).controller},
                         {"identity", settings_.emulated_for(game_id).identity},
+                        {"screen", settings_.emulated_for(game_id).screen},
                         {"language", settings_.game_language},
                         {"resolution", library::resolution_environment(display)},
                         {"rate", library::frame_rate_environment(display)},
@@ -2325,7 +2326,7 @@ headset::Check Core::headset_check(std::string_view package) const {
         auto g = std::ranges::find(games_, install.plan.app_id, &meta::Game::id);
         return g != games_.end() ? g->name : install.label;
       },
-      package, data_);
+      [this](const library::Install &install) { return settings_.emulated_for(install.id()).screen; }, package, data_);
 }
 #elif VENTURE_HEADSET_CHECK
 headset::Check Core::headset_check(std::string_view) const {

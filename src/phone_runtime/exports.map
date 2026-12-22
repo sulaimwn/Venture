@@ -1,0 +1,4 @@
+{
+  global: xrNegotiateLoaderRuntimeInterface; Java_org_venture_1emu_game_PhoneRuntime_*;
+  local: *;
+};

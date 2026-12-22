@@ -27,4 +27,7 @@ private:
   int fd_ = -1;
   bool open_ = false, failed_ = false;
 };
+// Copies `file` over `target`, reading a path that names a descriptor from that
+// descriptor (InputFile). Throws when either file fails.
+void copy_input(const fs::path &file, const fs::path &target);
 }  // namespace venture::paths

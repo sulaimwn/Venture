@@ -12,6 +12,7 @@
 #include "common/controls_file.h"
 #include "common/environment.h"
 #include "common/http/client.h"
+#include "common/input_file.h"
 #include "common/layoutlib_component.h"
 #include "common/json.h"
 #include "common/log.h"
@@ -6892,11 +6893,14 @@ void App::draw_game_controls(const meta::Game& g, float w) {
 // controls, whose controllers it sets replace the ones there.
 void App::import_controls(const fs::path& file, const std::string& game) {
   const auto source = import::open_document(file);
-  std::ifstream in;
-  if (source) in.open(*source, std::ios::binary);
   std::string text((1u << 20) + 1, '\0');
-  if (in) in.read(text.data(), text.size());
-  if (!in.eof() || in.bad() || in.gcount() == 0) {
+  std::size_t size = 0;
+  if (source) {
+    paths::InputFile in(*source);
+    size = in.read(0, text.data(), text.size());
+    if (in.failed()) size = 0;
+  }
+  if (size == 0 || size == text.size()) {  // unreadable, empty, or over the limit
     // i18n: notice after a controls file could not be read.
     error(std::format("{} {}", tr("Could not read controls file"), paths::utf8(file.filename())));
     return;
@@ -6906,7 +6910,7 @@ void App::import_controls(const fs::path& file, const std::string& game) {
   // Gear VR controls: a Gear VR game's tab, or the Controls page's Gear VR games.
   const bool gear = for_game ? controls_game_gear_ : controls_gear_tab_;
   ControlsEdit& edit = for_game ? game_controls_ : gear ? gear_edit_ : controls_;
-  text.resize(in.gcount());
+  text.resize(size);
   const auto imported = controls::import_file(text, kProfiles[edit.profile].path);
   if (!imported.error.empty()) {
     // i18n: notice; {} is why ("not a controls file").
@@ -8170,6 +8174,26 @@ void App::draw_device_rows(const meta::Game* game, bool gear) {
       changed = true;
     }
   }
+#ifdef __ANDROID__
+  {
+    static constexpr const char* kScreens[] = {"phone", "headset"};
+    std::vector<const char*> names;
+    if (own) names.push_back(tr("Use global setting"));
+    else names.push_back(tr("Automatic"));
+    // i18n: Settings, "Show games on" row: the phone's own screen, with touch controls.
+    names.push_back(tr("This screen"));
+    // i18n: Settings, "Show games on" row: a headset, through the OpenXR runtime installed on this device.
+    names.push_back(tr("OpenXR runtime"));
+    int index = 0;
+    for (int i = 0; i < 2; ++i)
+      if (chosen.screen == kScreens[i]) index = i + 1;
+    // i18n: Settings, "Emulated headset" card row: where VR games appear on a phone.
+    if (row(tr("Show games on"), "game-screen", std::move(names), index)) {
+      chosen.screen = index ? kScreens[index - 1] : "";
+      changed = true;
+    }
+  }
+#endif
   bool store_changed = false;
   if (!game) {
     std::vector<const char*> names;

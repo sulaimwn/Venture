@@ -220,8 +220,11 @@ struct Settings {
   // games run as the device's own apps, `identity` is whether their Android
   // (android.os.Build) reports that headset too: "headset", "device" (the
   // device's own), or empty, automatic (native_host::presents_headset).
+  // `screen` is where they show: "phone" on this device's own screen with touch
+  // controls, "headset" through its OpenXR runtime, or empty, automatic
+  // (native_host::is_phone).
   struct Emulated {
-    std::string headset, controller, identity;
+    std::string headset, controller, identity, screen;
     bool operator==(const Emulated &) const = default;
   };
   Emulated emulated;

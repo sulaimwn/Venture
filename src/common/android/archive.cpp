@@ -32,7 +32,7 @@ Archive::Archive(const fs::path &file) : state_(std::make_unique<State>(file)) {
     if (!mz_zip_reader_file_stat(&state_->zip, i, &stat))
       throw std::runtime_error(paths::utf8(file.filename()) + " has an unreadable entry.");
     if (stat.m_is_directory) continue;
-    entries_.push_back({stat.m_filename, stat.m_uncomp_size, i});
+    entries_.push_back({stat.m_filename, stat.m_uncomp_size, i, std::uint32_t(stat.m_crc32)});
   }
 }
 Archive::~Archive() = default;

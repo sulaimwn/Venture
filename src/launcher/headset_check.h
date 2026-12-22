@@ -26,6 +26,7 @@ struct HostFacts {
   std::vector<std::string> abis32;  // Build.SUPPORTED_32_BIT_ABIS
   std::string device;               // manufacturer and model
   std::string runtime;              // the OpenXR runtime's name and version; empty: none
+  bool touchscreen = false;         // a phone's or a tablet's, not a headset's pointer
   std::int64_t page_size = 0;
   bool install_permission = false;  // Venture may install apps
   bool obb_access = false;          // Venture may write games' Android/obb folders (Installer.hasObbAccess)

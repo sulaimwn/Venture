@@ -43,6 +43,7 @@ public class PlatformInit extends ContentProvider {
             Context context = getContext();
             if (context == null) return false;
             applyGameSettings(context, context.getObbDir());
+            PhoneScreen.start(context);
             return true;
         }
     }
@@ -62,6 +63,7 @@ public class PlatformInit extends ContentProvider {
         if (context == null) return false;
         File obb = context.getObbDir();
         applyGameSettings(context, obb);
+        PhoneScreen.start(context);
         try {
             System.loadLibrary("ovrplatformloader");
         } catch (UnsatisfiedLinkError e) {

@@ -1,5 +1,8 @@
 #include "common/input_file.h"
 
+#include <stdexcept>
+#include <vector>
+
 #ifndef _WIN32
 #include <cerrno>
 #include <charconv>
@@ -69,5 +72,29 @@ std::size_t InputFile::read(std::uint64_t offset, void *buffer, std::size_t n) {
   stream_.read(static_cast<char *>(buffer), std::streamsize(n));
   if (stream_.bad()) failed_ = true;
   return std::size_t(stream_.gcount());
+}
+
+void copy_input(const fs::path &file, const fs::path &target) {
+#ifndef _WIN32
+  if (named_descriptor(file) >= 0) {
+    InputFile in(file);
+    if (!in) throw std::runtime_error("Could not read " + utf8(file.filename()) + ".");
+    std::ofstream out(target, std::ios::binary | std::ios::trunc);
+    std::vector<char> buffer(1 << 20);
+    std::uint64_t total = 0;
+    while (out) {
+      const auto n = in.read(total, buffer.data(), buffer.size());
+      if (!n) break;
+      out.write(buffer.data(), std::streamsize(n));
+      total += n;
+    }
+    out.close();
+    if (!out) throw std::runtime_error("Could not write " + utf8(target.filename()) + ".");
+    if (in.failed() || total != in.size())
+      throw std::runtime_error("The selected file changed or could not be read while copying.");
+    return;
+  }
+#endif
+  fs::copy_file(file, target, fs::copy_options::overwrite_existing);
 }
 }  // namespace venture::paths

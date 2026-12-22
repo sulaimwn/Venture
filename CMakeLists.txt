@@ -112,6 +112,10 @@ endif()
 if(ANDROID OR (VENTURE_BUILD_TESTS AND VENTURE_BUILD_RUNTIME))
   add_subdirectory(src/quest_layer)
 endif()
+# A phone as the headset: the runtime games get there, and its host tests.
+if(ANDROID OR (VENTURE_BUILD_TESTS AND VENTURE_BUILD_RUNTIME))
+  add_subdirectory(src/phone_runtime)
+endif()
 # The one Venture APK for Android headsets: the launcher plus the pieces
 # installed games get (docs/design/native-headsets.md, section 5).
 if(ANDROID AND (VENTURE_BUILD_LAUNCHER OR VENTURE_ANDROID_GAME_LIBRARIES))

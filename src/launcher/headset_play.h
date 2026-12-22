@@ -19,8 +19,9 @@ namespace venture::launcher::headset {
 // What this headset reports about itself (section 6): the app's Java probe
 // (ABIs, SDK, launch markers, the Platform service), whether a VrApi
 // implementation loads, and the OpenXR runtime's version and extensions
-// through the Khronos loader. Probed once per process.
-const android::native_host::HostProfile& host();
+// through the Khronos loader. Probed until an OpenXR runtime answers, then kept
+// for the process.
+android::native_host::HostProfile host();
 
 // Development (--smoke-headset): the OpenXR runtime the probe reports, from a
 // JSON file, for an emulator that has none: {"runtime": name, "api_minor": N,
@@ -47,7 +48,8 @@ void serve_assets(std::string package, std::filesystem::path install, std::funct
 std::optional<Json> asset_request(std::string_view package, const Json& request);
 
 // The headset check for the debug report (headset_check.h): this headset's
-// probes and, for each of `installs` (named by `name`), its plan here and the
+// probes and, for each of `installs` (named by `name`, shown where `screen` says:
+// Settings::Emulated::screen), its plan here and the
 // state of its copy on the headset. `logs` gets the logs the Venture
 // libraries in `package`'s game wrote (android_game/game_log.h), when it has
 // run. Never throws: a failed probe is reported in the text.
@@ -56,7 +58,8 @@ struct Check {
   std::vector<std::filesystem::path> logs;
 };
 Check check(const std::vector<library::Install>& installs,
-            const std::function<std::string(const library::Install&)>& name, std::string_view package,
+            const std::function<std::string(const library::Install&)>& name,
+            const std::function<std::string(const library::Install&)>& screen, std::string_view package,
             const std::filesystem::path& data);
 // The Linux arm64 build's check (headset_check.h, LinuxFacts): `runtime`
 // --host-check runs with Play's `environment` (library::launch_environment),

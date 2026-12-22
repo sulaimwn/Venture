@@ -109,6 +109,9 @@ if(ANDROID_ABI STREQUAL "armeabi-v7a")
   target_sources(venture_vrapi PRIVATE vrapi/exports_ilp32.cpp)
 endif()
 set_target_properties(venture_vrapi PROPERTIES OUTPUT_NAME vrapi)
+if(NOT VENTURE_TEST_XR_FALLBACKS)
+  include(${CMAKE_CURRENT_SOURCE_DIR}/phone_loader.cmake)
+endif()
 if(VENTURE_TEST_XR_FALLBACKS)
   target_compile_definitions(venture_vrapi PRIVATE VENTURE_TEST_XR_FALLBACKS)
   # Enumeration happens before the implicit layer gets an instance. Hide
@@ -169,3 +172,17 @@ foreach(name vrapi ovrplatformloader)
 endforeach()
 set_target_properties(venture_test_game venture_test_game_vrapi venture_test_game_ovrplatformloader PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/test_game/lib)
+
+# The OpenXR games of tools/android/phone_play_test.py (tests/android/phone_game),
+# one for each graphics API, with a stand-in for the loader Venture replaces.
+foreach(api gles vulkan)
+  add_library(venture_phone_game_${api} SHARED EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/android/phone_game/game.cpp)
+  target_include_directories(venture_phone_game_${api} PRIVATE ${PROJECT_SOURCE_DIR}/src)
+  target_link_libraries(venture_phone_game_${api} PRIVATE OpenXR::headers android log EGL GLESv3 vulkan)
+  set_target_properties(venture_phone_game_${api} PROPERTIES OUTPUT_NAME phonegame
+    LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/phone_game/${api})
+endforeach()
+target_compile_definitions(venture_phone_game_vulkan PRIVATE PHONE_GAME_VULKAN)
+add_library(venture_phone_game_loader SHARED EXCLUDE_FROM_ALL ${venture_test_game}/stub.c)
+set_target_properties(venture_phone_game_loader PROPERTIES OUTPUT_NAME openxr_loader
+  LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/phone_game/loader)

@@ -374,6 +374,11 @@ final class Installer {
             out.put("manufacturer", Build.MANUFACTURER);
             out.put("brand", Build.BRAND);
             out.put("model", Build.MODEL);
+            // A headset's shell also reports a touchscreen for its 2D panels, but tracks a head.
+            out.put("touchscreen", packages.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH)
+                    && !packages.hasSystemFeature("android.hardware.vr.headtracking")
+                    && !packages.hasSystemFeature("android.software.xr.immersive")
+                    && !packages.hasSystemFeature("android.software.xr.api.openxr"));
             out.put("platformService", hasService(packages, "com.oculus.horizon"));
             out.put("installPermission", packages.canRequestPackageInstalls());
             out.put("obbAccess", hasObbAccess());

@@ -1,0 +1,21 @@
+# The pinned Khronos loader, which also opens the runtime a game adapted for a
+# phone's screen carries (src/phone_runtime) before it looks for a headset's.
+# A generated copy of one source file; the rest of the loader is as released.
+set(phone_loader_dir "${OPENXR_SOURCE_DIR}/src/loader")
+file(READ "${phone_loader_dir}/runtime_interface.cpp" phone_loader)
+file(READ "${CMAKE_CURRENT_LIST_DIR}/phone_loader.inc" phone_discovery)
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_LIST_DIR}/phone_loader.inc")
+set(phone_anchor "#if defined(XR_HAS_REQUIRED_PLATFORM_LOADER_INIT_STRUCT)\n    if (!LoaderInitData::instance().initialized()) {\n        LoaderLogger::LogErrorMessage(\n            openxr_command, \"RuntimeInterface::LoadRuntime cannot run")
+string(FIND "${phone_loader}" "${phone_anchor}" phone_at)
+string(FIND "${phone_loader}" "${phone_anchor}" phone_last REVERSE)
+if(phone_at LESS 0 OR NOT phone_at EQUAL phone_last)
+  message(FATAL_ERROR "Unexpected OpenXR runtime discovery source")
+endif()
+string(SUBSTRING "${phone_loader}" 0 ${phone_at} phone_before)
+string(SUBSTRING "${phone_loader}" ${phone_at} -1 phone_after)
+set(phone_source "${CMAKE_CURRENT_BINARY_DIR}/phone_runtime_interface.cpp")
+file(CONFIGURE OUTPUT "${phone_source}" CONTENT "#include <dlfcn.h>\n@phone_before@@phone_discovery@@phone_after@" @ONLY)
+get_target_property(phone_files openxr_loader SOURCES)
+list(FILTER phone_files EXCLUDE REGEX "runtime_interface[.]cpp$")
+set_property(TARGET openxr_loader PROPERTY SOURCES "${phone_files}")
+target_sources(openxr_loader PRIVATE "${phone_source}")

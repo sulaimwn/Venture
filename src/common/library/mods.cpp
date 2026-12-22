@@ -4,6 +4,7 @@
 #include "common/android/manifest.h"
 #include "common/digest.h"
 #include "common/file_ops.h"
+#include "common/input_file.h"
 #include "common/log.h"
 #include "common/meta/store.h"
 
@@ -794,7 +795,7 @@ bool copy_override(const fs::path &directory, const fs::path &folder, const fs::
   if (fs::exists(target) && fs::equivalent(file, target)) return false;
   const auto part = folder / (".venture-" + random_account_key() + ".part");
   try {
-    fs::copy_file(file, part);
+    paths::copy_input(file, part);
     paths::replace_file(part, target);
   } catch (...) {
     std::error_code ignored;
@@ -804,9 +805,17 @@ bool copy_override(const fs::path &directory, const fs::path &folder, const fs::
   return true;
 }
 std::string file_sha256(const fs::path &file) {
-  std::ifstream in(file, std::ios::binary);
+  paths::InputFile in(file);
   if (!in) throw std::runtime_error("Could not read " + paths::utf8(file.filename()) + ".");
-  return digest::sha256(in);
+  digest::Sha256 hash;
+  std::vector<std::uint8_t> buffer(1 << 20);
+  std::uint64_t total = 0;
+  while (const auto n = in.read(total, buffer.data(), buffer.size())) {
+    hash.update({buffer.data(), n});
+    total += n;
+  }
+  if (in.failed() || total != in.size()) throw std::runtime_error("Could not read " + paths::utf8(file.filename()) + ".");
+  return hash.finish();
 }
 }  // namespace
 bool replace_apk(const fs::path &directory, const fs::path &apk, const fs::path &overrides) {
@@ -829,7 +838,7 @@ bool replace_apk(const fs::path &directory, const fs::path &apk, const fs::path 
   if (fs::space(directory).available < size + (64ull << 20))
     throw std::runtime_error("Not enough free space to replace the APK.");
   const auto part = paths::from_utf8(paths::utf8(current.path) + ".part");
-  fs::copy_file(apk, part, fs::copy_options::overwrite_existing);
+  paths::copy_input(apk, part);
   const auto original = paths::from_utf8(paths::utf8(current.path) + ".original");
   if (!fs::exists(original, ec) && fs::is_regular_file(current.path, ec)) fs::rename(current.path, original);
   paths::replace_file(part, current.path);
@@ -896,7 +905,7 @@ void replace_obb(const fs::path &directory, std::string_view name, const fs::pat
     fs::path file;
     ~Remove() { std::error_code ignored; fs::remove(file, ignored); }
   } remove_part{part};
-  fs::copy_file(file, part, fs::copy_options::overwrite_existing);
+  paths::copy_input(file, part);
   paths::replace_file(part, target);
   log::info("mods", "Replaced the expansion file {} with {} ({} bytes)", name, paths::utf8(file.filename()), size);
 }

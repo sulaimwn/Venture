@@ -102,6 +102,7 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
   if (plan.platform_broker && !edit.files.contains(lib + loader)) edit.files[lib + loader] = file(ours + loader);
   // Leave native headset loaders and Platform-only adaptations alone.
   if (plan.supplies_xr_loader()) edit.files[lib + "libventure_gles.so"] = file(ours + "libventure_gles.so");
+  if (plan.phone_runtime) edit.files[lib + "libventure_phone_runtime.so"] = file(ours + "libventure_phone_runtime.so");
   if (plan.quest_layer) {
     edit.files[lib + "libventure_quest_layer.so"] = file(quest_layer);
     edit.bytes["assets/openxr/1/api_layers/implicit.d/venture_quest_layer.json"] =

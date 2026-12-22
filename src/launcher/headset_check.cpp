@@ -34,6 +34,7 @@ std::string describe_host(const nh::HostProfile& host, const HostFacts& facts) {
   const bool a32 = std::ranges::find(host.abis, "armeabi-v7a") != host.abis.end();
   out += a32 ? "ARM32 games: run natively with Venture's 32-bit libraries\n"
              : "ARM32 games: cannot run here (the CPU has no 32-bit mode)\n";
+  if (host.phone_screen) out += "This is a phone: games show on its screen, with touch controls, unless set otherwise\n";
   if (facts.runtime.empty())
     out += "OpenXR: no runtime answered through the Khronos loader\n";
   else
@@ -101,6 +102,7 @@ std::string describe_game(const GameFacts& game, const nh::HostProfile& host) {
     case nh::Execution::unsupported: out += "Runs: not here\n"; break;
   }
   for (const auto& r : plan.replace) out += std::format("Replaced: {} with {}\n", r.library, supply_name(r.with));
+  if (plan.phone_runtime) out += "Shows: on this device's screen, with Venture's phone runtime\n";
   if (plan.quest_layer)
     out += std::format("Quest layer: answers {}{}\n", join(plan.layer_extensions),
                        plan.lower_api_version ? "; runs the game's OpenXR 1.1 on the runtime's 1.0" : "");

@@ -62,7 +62,17 @@ struct HostProfile {
   std::map<std::string, std::string> xr_system_libraries;
   // Of xr_permission_names(), the ones the device defines (Android XR's).
   std::vector<std::string> xr_permissions;
+  // Games show on the device's own screen, through the runtime Venture gives
+  // them (src/phone_runtime), and not in a headset (on_phone_screen).
+  bool phone_screen = false;
 };
+
+// Whether nothing about the device says it is a headset: no Meta stack, no
+// runtime of its own, no launch markers and a touchscreen (`touchscreen`). A
+// runtime the user installed (Monado) does not make a phone a headset.
+bool is_phone(const HostProfile& host, bool touchscreen, bool own_runtime);
+// The device as a game on its screen finds it: the phone runtime's OpenXR.
+HostProfile on_phone_screen(HostProfile host);
 
 // The XR permissions a Quest game's Meta permissions stand for on another
 // headset's Android, which knows only its own (Android XR: developer.android.com
@@ -150,6 +160,8 @@ struct Plan {
   // them, and asks them once when the game starts (xr_permissions_to_ask).
   // One the game declares itself is the game's to ask.
   std::vector<std::string> xr_permissions;
+  // Venture's phone runtime is added, and what a phone lacks is not required.
+  bool phone_runtime = false;
   bool supplies_vrapi() const;
   bool supplies_xr_loader() const;
   std::vector<std::string> add_categories;

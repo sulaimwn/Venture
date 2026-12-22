@@ -179,7 +179,8 @@ def main() -> None:
         listing.write_text("\n".join(f'"{s}"'.replace("\\", "/") for s in sources), encoding="utf-8")
         search = ["-sourcepath", os.pathsep.join(str(p) for p in sourcepath), "-implicit:none"] if sourcepath else []
         run([exe(java_bin, "javac"), "-source", "8", "-target", "8", "-bootclasspath", args.android_jar,
-             "-classpath", classes, *search, "-Xlint:-options", "-encoding", "UTF-8", "-nowarn", "-d", classes,
+             # javac needs LambdaMetafactory to compile a lambda; d8 turns lambdas into classes.
+             "-classpath", os.pathsep.join([str(classes), str(tools / "core-lambda-stubs.jar")]), *search, "-Xlint:-options", "-encoding", "UTF-8", "-nowarn", "-d", classes,
              f"@{listing}"])
         class_list = work / f"classes-{name}.txt"
         class_list.write_text("\n".join(str(p) for p in classes.rglob("*.class")), encoding="utf-8")

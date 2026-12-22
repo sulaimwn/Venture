@@ -35,6 +35,7 @@
 #include <format>
 #include <fstream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <stdexcept>
 
@@ -44,7 +45,7 @@ namespace nh = venture::android::native_host;
 namespace {
 // Changes whenever Venture's adaptation of a game changes, so a new Venture
 // reinstalls the games it adapted with the older one.
-constexpr std::string_view kAdaptation = VENTURE_VERSION " android-xr-17";
+constexpr std::string_view kAdaptation = VENTURE_VERSION " android-xr-18";
 
 jmethodID method(JNIEnv* env, const char* name, const char* signature) {
   if (!jni::ready() || !jni::classes().installer) throw std::runtime_error("Venture's installer is unavailable.");
@@ -147,6 +148,7 @@ void probe_xr(nh::HostProfile& host, std::string& runtime) {
 struct Probe {
   nh::HostProfile host;
   HostFacts facts;
+  bool phone = false;  // the device is no headset (native_host::is_phone)
 };
 fs::path g_runtime_file;  // use_runtime
 
@@ -191,6 +193,7 @@ Probe probe() {
     }
   facts.abis32 = abis32;
   facts.device = str(json, "device");
+  facts.touchscreen = field(json, "touchscreen") == true;
   facts.install_permission = field(json, "installPermission") == true;
   facts.obb_access = field(json, "obbAccess") == true;
   facts.page_size = sysconf(_SC_PAGESIZE);
@@ -229,17 +232,31 @@ Probe probe() {
     if (row.is_object())
       facts.runtimes.push_back({str(row, "broker"), str(row, "abi"), str(row, "package"), str(row, "library"),
                                 field(row, "present") == true});
+  out.phone = g_runtime_file.empty() &&
+              nh::is_phone(host, facts.touchscreen, std::ranges::any_of(facts.runtimes, [](const HostFacts::Runtime& r) {
+                             return r.broker == "system";
+                           }));
   std::string abis;
   for (const auto& abi : host.abis) abis += (abis.empty() ? "" : ",") + abi;
-  log::info("headset", "probed: API {}, ABIs {}, OpenXR 1.{} with {} extensions, VrApi {}, Platform service {}",
-            host.android_api, abis, host.xr_api_minor, host.xr_extensions.size(), host.vrapi, host.platform_service);
+  log::info("headset", "probed: API {}, ABIs {}, OpenXR 1.{} with {} extensions, VrApi {}, Platform service {}, phone {}",
+            host.android_api, abis, host.xr_api_minor, host.xr_extensions.size(), host.vrapi, host.platform_service, out.phone);
   return out;
 }
-const Probe& probed() {
-  static std::once_flag once;
-  static Probe value;
-  std::call_once(once, [] { value = probe(); });
+// Kept once an OpenXR runtime has answered. Until then every call probes again:
+// the user may install or select a runtime while Venture stays open. A caller
+// keeps the result it got, whatever a later probe finds.
+std::shared_ptr<const Probe> probed() {
+  static std::mutex mutex;
+  static std::shared_ptr<const Probe> value;
+  std::lock_guard lock(mutex);
+  if (!value || value->host.xr_extensions.empty()) value = std::make_shared<const Probe>(probe());
   return value;
+}
+
+// The device as a game finds it, shown where the player's choice (`screen`,
+// library::Settings::Emulated) says.
+nh::HostProfile host_for(const Probe& probe, std::string_view screen) {
+  return screen == "phone" || (screen.empty() && probe.phone) ? nh::on_phone_screen(probe.host) : probe.host;
 }
 
 const meta::File* first(const meta::Plan& plan, std::string_view kind) {
@@ -276,11 +293,23 @@ Json read_permissions(const fs::path& file) {
   }
   return Json::object();
 }
-std::string stamp(const meta::Plan& plan) {
+// What a game on this screen carries of Venture's, by content: a new build of
+// the same version updates it too.
+std::string phone_parts() {
+  static const std::string parts = [] {
+    std::string out = " phone";
+    const android::Archive venture(jni::app().apk);
+    for (const char* name : {"assets/game/lib/arm64-v8a/libventure_phone_runtime.so", "assets/game/classes.dex"})
+      if (const auto* entry = venture.find(name)) out += std::format(" {:08x}", entry->crc32);
+    return out;
+  }();
+  return parts;
+}
+std::string stamp(const meta::Plan& plan, const nh::HostProfile& host) {
   // A patched APK and its restored original share the same store build.
   const auto* apk = first(plan, "apk");
   return plan.binary_id + " " + std::string(kAdaptation) + " " + (apk ? apk->sha256 : "") +
-         (g_runtime_file.empty() ? "" : " smoke");
+         (host.phone_screen ? phone_parts() : "") + (g_runtime_file.empty() ? "" : " smoke");
 }
 std::string read_text(const fs::path& file) {
   std::ifstream in(file, std::ios::binary);
@@ -326,7 +355,7 @@ Json permissions_to_ask(const std::string& package) {
   return out;
 }
 
-Installed installed(const meta::Plan& plan, const fs::path& data) {
+Installed installed(const meta::Plan& plan, const nh::HostProfile& host, const fs::path& data) {
   JNIEnv* env = jni::env();
   jni::LocalFrame frame(env);
   auto package = text(env, plan.package);
@@ -336,7 +365,7 @@ Installed installed(const meta::Plan& plan, const fs::path& data) {
   out.ours = env->CallStaticBooleanMethod(jni::classes().installer,
                                           method(env, "signedByUs", "(Ljava/lang/String;)Z"), package);
   check(jni::take_exception(env));
-  out.current = out.version == version_code(plan) && out.ours && read_text(stamp_file(data, plan.package)) == stamp(plan);
+  out.current = out.version == version_code(plan) && out.ours && read_text(stamp_file(data, plan.package)) == stamp(plan, host);
   return out;
 }
 
@@ -398,7 +427,7 @@ std::optional<Json> asset_request(std::string_view package, const Json& request)
   return reply;
 }
 
-const nh::HostProfile& host() { return probed().host; }
+nh::HostProfile host() { return probed()->host; }
 }  // namespace venture::launcher::headset
 
 namespace venture::launcher {
@@ -413,6 +442,8 @@ void play(const library::Install& install, const std::string& account, const fs:
           const Json& settings, std::function<Json(const Json&)> assets, std::stop_token stop,
           const std::function<void(std::string)>& status) {
   const auto& plan = install.plan;
+  const auto probe = probed();
+  const auto host = host_for(*probe, str(settings, "screen"));
   const auto* apk_file = first(plan, "apk");
   if (!apk_file) throw std::runtime_error("This game's install has no APK.");
   const auto apk = install.directory / paths::from_utf8(apk_file->name);
@@ -451,7 +482,7 @@ void play(const library::Install& install, const std::string& account, const fs:
   // device by its own (a Pico, a Pimax), only a game whose settings ask
   // (native_host::presents_headset). A Meta headset reports itself.
   if (const auto* device = named_device_identity(str(effective, "headset")))
-    if (const auto product = android_build(host(), str(effective, "identity"), *device)) {
+    if (const auto product = android_build(host, str(effective, "identity"), *device)) {
       effective["androidBuild"] = {{"MANUFACTURER", std::string(product->manufacturer)},
                                    {"BRAND", std::string(product->brand)},
                                    {"MODEL", std::string(product->model)},
@@ -479,7 +510,7 @@ void play(const library::Install& install, const std::string& account, const fs:
   };
 
   JNIEnv* env = jni::env();
-  const auto previous = installed(plan, data);
+  const auto previous = installed(plan, host, data);
 #ifdef VENTURE_TEST_FIXED_POSE
   fs::path installer_test;
   Json test_profile;
@@ -490,7 +521,7 @@ void play(const library::Install& install, const std::string& account, const fs:
   if (!previous.current) {
     status("Preparing the game for this headset\xE2\x80\xA6");
     const auto profile = nh::profile(apk);
-    const auto adapted = nh::plan(profile, host());
+    const auto adapted = nh::plan(profile, host);
     if (!adapted.blockers.empty()) throw std::runtime_error(adapted.blockers.front());
     // An ARM32 game runs natively where the CPU has a 32-bit mode (the plan
     // then picks armeabi-v7a); only a CPU without one is left.
@@ -549,7 +580,7 @@ void play(const library::Install& install, const std::string& account, const fs:
       headset_test::wait_for_screen(staged, signed_apk, stop);
       auto target = plan;
       target.package = package;
-      if (installed(target, data).version >= 0) throw std::runtime_error("Game already installed");
+      if (installed(target, host, data).version >= 0) throw std::runtime_error("Game already installed");
     }
 #endif
     status("Installing the game\xE2\x80\xA6 Confirm the install when Android asks.");
@@ -560,7 +591,7 @@ void play(const library::Install& install, const std::string& account, const fs:
     }
     const auto stamp_path = stamp_file(data, package);
     fs::create_directories(stamp_path.parent_path());
-    paths::atomic_write(stamp_path, stamp(plan));
+    paths::atomic_write(stamp_path, stamp(plan, host));
     auto permissions = read_permissions(permissions_file(data, package));
     permissions["added"] = adapted.xr_permissions;
     paths::atomic_write(permissions_file(data, package), permissions.dump());
@@ -616,13 +647,18 @@ void play(const library::Install& install, const std::string& account, const fs:
 }
 
 Check check(const std::vector<library::Install>& installs,
-            const std::function<std::string(const library::Install&)>& name, std::string_view package,
+            const std::function<std::string(const library::Install&)>& name,
+            const std::function<std::string(const library::Install&)>& screen, std::string_view package,
             const fs::path& data) {
   Check out;
   try {
-    const auto& p = probed();
-    out.text = describe_host(p.host, p.facts);
+    const auto probe = probed();
+    const auto& p = *probe;
+    auto device = p.host;
+    device.phone_screen = p.phone;
+    out.text = describe_host(device, p.facts);
     for (const auto& install : installs) {
+      const auto host = host_for(p, screen(install));
       GameFacts game{.name = name(install), .package = install.plan.package, .version = install.plan.version};
       try {
         if (const auto* apk = first(install.plan, "apk"))
@@ -633,14 +669,14 @@ Check check(const std::vector<library::Install>& installs,
         game.apk_error = e.what();
       }
       try {
-        const auto state = installed(install.plan, data);
+        const auto state = installed(install.plan, host, data);
         game.installed_version = state.version;
         game.signed_by_venture = state.ours;
         game.adapted_current = state.current;
       } catch (const std::exception& e) {
         game.apk_error += (game.apk_error.empty() ? "" : "; ") + std::string(e.what());
       }
-      out.text += describe_game(game, p.host);
+      out.text += describe_game(game, host);
     }
     if (installs.empty()) out.text += "\nNo games installed in Venture.\n";
     // The logs the Venture libraries in the game wrote (android_game/game_log.h,

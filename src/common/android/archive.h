@@ -16,6 +16,7 @@ public:
     std::string name;  // as stored, '/'-separated
     std::uint64_t size = 0;
     unsigned index = 0;
+    std::uint32_t crc32 = 0;  // of its uncompressed bytes
   };
   explicit Archive(const fs::path &file);  // throws for a missing or non-ZIP file
   ~Archive();

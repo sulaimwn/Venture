@@ -546,6 +546,36 @@ TEST_CASE("picked documents are read through their descriptor, never reopened") 
   REQUIRE(found.size() == 1);
   CHECK(found.front()->manifest.package == "com.example.game");
 }
+
+TEST_CASE("a picked document replaces a game's APK and expansion file through its descriptor") {
+  Directory d;
+  const auto dir = d.root / "install", folder = d.root / "custom";
+  apk(dir / "game.apk", "com.example.game", 7, 10);
+  write(dir / "data.obb", "store");
+  fs::create_directories(folder);
+  meta::Plan plan{"1234567", "99", "com.example.game", "1.0", "7", {}};
+  plan.files = {{{}, "game.apk", {}, "apk", fs::file_size(dir / "game.apk")}, {{}, "data.obb", {}, "obb", 5}};
+  paths::atomic_write(dir / "plan.json", plan.json().dump(2));
+  apk(d.root / "patched.apk", "com.example.game", 7, 500);
+  const auto patched = paths::read(d.root / "patched.apk");
+  write(d.root / "modded.obb", "modded");
+  import::set_documents(std::make_shared<SealedDocuments>(d.root));
+  struct Reset {
+    ~Reset() { import::set_documents(nullptr); }
+  } reset;
+
+  const auto picked_apk = import::open_document(paths::from_utf8("doc://patched.apk"));
+  const auto picked_obb = import::open_document(paths::from_utf8("doc://modded.obb"));
+  REQUIRE(picked_apk);
+  REQUIRE(picked_obb);
+  CHECK(mods::replace_apk(dir, *picked_apk));
+  CHECK(paths::read(dir / "game.apk") == patched);
+  CHECK_FALSE(mods::replace_apk(dir, *picked_apk));
+  mods::replace_obb(dir, "data.obb", *picked_obb);
+  CHECK(paths::read(dir / "data.obb") == "modded");
+  mods::replace_obb(dir, "data.obb", *picked_obb, folder);
+  CHECK(paths::read(folder / "data.obb") == "modded");
+}
 #endif
 
 namespace {

@@ -929,6 +929,7 @@ Settings::Emulated Settings::emulated_for(std::string_view app_id) const {
     if (!it->second.headset.empty()) e.headset = it->second.headset;
     if (!it->second.controller.empty()) e.controller = it->second.controller;
     if (!it->second.identity.empty()) e.identity = it->second.identity;
+    if (!it->second.screen.empty()) e.screen = it->second.screen;
   }
   return e;
 }
@@ -970,6 +971,7 @@ Settings Settings::load(const fs::path &data) {
     if (auto h = str(o, "headset"); controls::emulated_known(controls::kHeadsets, h)) e.headset = h;
     if (auto c = str(o, "controller"); controls::emulated_known(controls::kControllers, c)) e.controller = c;
     if (auto i = str(o, "identity"); i == "headset" || i == "device") e.identity = i;
+    if (auto s = str(o, "screen"); s == "phone" || s == "headset") e.screen = s;
     return e;
   };
   s.emulated = emulated(field(j, "emulated"));
@@ -1096,6 +1098,7 @@ void Settings::save(const fs::path &data) const {
       if (!e.headset.empty()) o["headset"] = e.headset;
       if (!e.controller.empty()) o["controller"] = e.controller;
       if (!e.identity.empty()) o["identity"] = e.identity;
+      if (!e.screen.empty()) o["screen"] = e.screen;
       return o;
     };
     if (emulated != Emulated{}) j["emulated"] = emulated_json(emulated);
