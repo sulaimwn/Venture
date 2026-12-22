@@ -18,6 +18,11 @@
 #include <doctest/doctest.h>
 #include <miniz.h>
 
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
+
 #include <atomic>
 #include <fstream>
 
@@ -484,6 +489,64 @@ TEST_CASE("picked documents import like files: an APK with its expansion file, a
   CHECK_THROWS_WITH(import::open_local(paths::from_utf8("doc://notes.txt\ndoc://main.12.com.example.game.obb")),
                     doctest::Contains("No Android app"));
 }
+
+#ifndef _WIN32
+namespace {
+// Documents as Android 11 and later hand them out: the descriptor reads, but
+// opening "/proc/self/fd/<n>" again is refused. Dropping the file's mode after
+// opening it does the same here (except as root, which no mode refuses).
+class SealedDocuments final : public import::Documents {
+public:
+  explicit SealedDocuments(fs::path root) : root_(std::move(root)) {}
+  bool handles(std::string_view picked) const override { return picked.starts_with("doc://"); }
+  Listing list(const std::vector<std::string> &picks, std::stop_token) const override {
+    Listing out;
+    for (const auto &pick : picks) out.files.push_back({pick.substr(6), fs::file_size(root_ / pick.substr(6)), pick});
+    return out;
+  }
+  std::shared_ptr<const fs::path> open(std::string_view uri) const override {
+    struct Opened {
+      int fd;
+      fs::path path;
+      ~Opened() { ::close(fd); }
+    };
+    const auto file = root_ / std::string(uri.substr(6));
+    fs::permissions(file, fs::perms::owner_read);
+    const int fd = ::open(file.c_str(), O_RDONLY | O_CLOEXEC);
+    fs::permissions(file, fs::perms::none);
+    if (fd < 0) return nullptr;
+    auto opened = std::make_shared<Opened>(fd, fs::path("/proc/self/fd/" + std::to_string(fd)));
+    return {opened, &opened->path};
+  }
+
+private:
+  fs::path root_;
+};
+}  // namespace
+
+TEST_CASE("picked documents are read through their descriptor, never reopened") {
+  Directory d;
+  apk(d.root / "game.apk", "com.example.game", 12, 10);
+  write(d.root / "main.12.com.example.game.obb", "obbdata");
+  zip(d.root / "bundle.zip", {{"game.apk", paths::read(d.root / "game.apk")}});
+  import::set_documents(std::make_shared<SealedDocuments>(d.root));
+  struct Reset {
+    ~Reset() { import::set_documents(nullptr); }
+  } reset;
+
+  auto found = import::open_local(paths::from_utf8("doc://game.apk\ndoc://main.12.com.example.game.obb"));
+  REQUIRE(found.size() == 1);
+  CHECK(found.front()->manifest.package == "com.example.game");
+  REQUIRE(found.front()->data.size() == 1);
+  std::string obb;
+  found.front()->read(found.front()->data.front(), [&](auto chunk) { obb.append(chunk.begin(), chunk.end()); }, {});
+  CHECK(obb == "obbdata");
+
+  found = import::open_local(paths::from_utf8("doc://bundle.zip"));
+  REQUIRE(found.size() == 1);
+  CHECK(found.front()->manifest.package == "com.example.game");
+}
+#endif
 
 namespace {
 Json catalog_binary(std::uint64_t apk_size) {

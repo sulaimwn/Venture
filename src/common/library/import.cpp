@@ -1,10 +1,10 @@
 #include "common/library/import.h"
 
 #include "common/android/archive.h"
+#include "common/input_file.h"
 #include "common/log.h"
 
 #include <algorithm>
-#include <fstream>
 #include <map>
 #include <set>
 
@@ -20,20 +20,18 @@ constexpr std::size_t kScanLimit = 20000;  // directory entries looked at per pi
 // Streams `file`, read at `path`, from `offset`.
 void read_file(const fs::path &path, const SourceFile &file, std::uint64_t offset,
                const std::function<void(std::span<const std::uint8_t>)> &sink, std::stop_token stop) {
-  std::ifstream in(path, std::ios::binary);
+  paths::InputFile in(path);
   if (!in) throw std::runtime_error("Could not read " + file.name + " from the import folder.");
-  in.seekg(std::streamoff(offset));
   std::vector<std::uint8_t> buffer(1 << 20);
   std::uint64_t total = offset;
-  while (in) {
+  for (;;) {
     if (stop.stop_requested()) throw std::runtime_error("Transfer paused.");
-    in.read(reinterpret_cast<char *>(buffer.data()), std::streamsize(buffer.size()));
-    const auto n = std::size_t(in.gcount());
+    const auto n = in.read(total, buffer.data(), buffer.size());
     if (!n) break;
     total += n;
     sink({buffer.data(), n});
   }
-  if (in.bad() || total != file.size)
+  if (in.failed() || total != file.size)
     throw std::runtime_error(file.name + " changed or could not be read while importing.");
 }
 

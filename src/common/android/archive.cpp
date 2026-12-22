@@ -1,14 +1,15 @@
 #include "common/android/archive.h"
 
+#include "common/input_file.h"
+
 #include <miniz.h>
 
-#include <fstream>
 #include <mutex>
 
 namespace venture::android {
 struct Archive::State {
-  std::ifstream file;
-  std::uint64_t size = 0;
+  explicit State(const fs::path &path) : file(path) {}
+  paths::InputFile file;
   mz_zip_archive zip{};
   mutable std::mutex mutex;  // one reader position
   ~State() { mz_zip_reader_end(&zip); }
@@ -16,20 +17,14 @@ struct Archive::State {
 namespace {
 size_t read_at(void *opaque, mz_uint64 offset, void *buffer, size_t n) {
   auto &state = *static_cast<Archive::State *>(opaque);
-  state.file.clear();
-  state.file.seekg(std::streamoff(offset));
-  state.file.read(static_cast<char *>(buffer), std::streamsize(n));
-  return size_t(state.file.gcount());
+  return state.file.read(offset, buffer, n);
 }
 }  // namespace
-Archive::Archive(const fs::path &file) : state_(std::make_unique<State>()) {
-  state_->file.open(file, std::ios::binary);
-  std::error_code ec;
-  state_->size = fs::file_size(file, ec);
-  if (!state_->file || ec) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
+Archive::Archive(const fs::path &file) : state_(std::make_unique<State>(file)) {
+  if (!state_->file) throw std::runtime_error("Could not open " + paths::utf8(file.filename()) + ".");
   state_->zip.m_pRead = read_at;
   state_->zip.m_pIO_opaque = state_.get();
-  if (!mz_zip_reader_init(&state_->zip, state_->size, 0))
+  if (!mz_zip_reader_init(&state_->zip, state_->file.size(), 0))
     throw std::runtime_error(paths::utf8(file.filename()) + " is not a readable ZIP archive.");
   const auto count = mz_zip_reader_get_num_files(&state_->zip);
   for (mz_uint i = 0; i < count; ++i) {
@@ -76,9 +71,8 @@ void Archive::extract(const Entry &entry, const std::function<void(std::span<con
     throw std::runtime_error(entry.name + " in the archive is damaged.");
 }
 bool is_archive(const fs::path &file) {
-  std::ifstream in(file, std::ios::binary);
+  paths::InputFile in(file);
   char magic[4]{};
-  in.read(magic, 4);
-  return in.gcount() == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
+  return in.read(0, magic, 4) == 4 && magic[0] == 'P' && magic[1] == 'K' && magic[2] == 3 && magic[3] == 4;
 }
 }  // namespace venture::android

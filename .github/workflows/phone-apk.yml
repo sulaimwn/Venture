@@ -1,0 +1,13 @@
+# Builds only the Android APK, by hand, so a fork can test a change on a device.
+name: Phone APK
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  android:
+    uses: ./.github/workflows/android.yml

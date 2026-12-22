@@ -34,6 +34,7 @@ add_library(venture_common STATIC
   android/adb.cpp
   android/apk_salvage.cpp
   android/archive.cpp
+  input_file.cpp
   layoutlib_component.cpp
   android/manifest.cpp
   android/native_host.cpp
