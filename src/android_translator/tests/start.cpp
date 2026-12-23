@@ -11,6 +11,7 @@
 #include "core/guest_heap.h"
 #include "core/process.h"
 #include "core/process_runtime.h"
+#include "gfx/dispatch.h"
 #include "platform/low_memory.h"
 
 int main() try {
@@ -42,6 +43,9 @@ int main() try {
     find("libvrapi.so", name);
   for (const auto* name : {"xrCreateInstance", "xrGetInstanceProcAddr", "xrEndFrame"}) find("libopenxr_loader.so", name);
   for (const auto* name : {"eglGetDisplay", "eglSwapBuffers"}) find("libEGL.so", name);
+  // Unreal asks eglGetProcAddress for these and calls them without looking.
+  for (const auto* name : {"eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR", "eglPresentationTimeANDROID"})
+    if (!gfx::guest_proc_address(name)) ++missing, std::cout << "eglGetProcAddress does not find " << name << '\n';
   // What Unreal's native activity uses of Android.
   for (const auto* name : {"ANativeWindow_fromSurface", "ALooper_addFd", "ALooper_pollAll", "AInputQueue_attachLooper",
                            "AInputQueue_getEvent", "AInputEvent_getSource", "AKeyEvent_getKeyCode", "AMotionEvent_getX",

@@ -400,7 +400,7 @@ void image_texture(GLenum target, void* image) {
 // ---- registration ----
 std::recursive_mutex registry_mutex;
 std::map<std::string, GuestAddr, std::less<>> gl_functions;
-HleLibrary* gles_library = nullptr;
+HleLibrary *gles_library = nullptr, *egl_functions = nullptr;
 
 Execution execution(std::string_view name) {
   // What waits for the GPU, or allocates guest memory, leaves the JIT first.
@@ -438,7 +438,7 @@ GuestAddr guest_proc_address(std::string_view name) {
   std::lock_guard lock(registry_mutex);
   if (const auto it = gl_functions.find(name); it != gl_functions.end())
     return hle::a32::callable(kGles, name) ? it->second : 0;
-  if (name.starts_with("egl")) return Linker::get().symbol_default(name, nullptr);
+  if (name.starts_with("egl")) return egl_functions ? egl_functions->callable_symbol(name) : 0;
   // An extension's function the driver has beyond libGLESv3.so's exports.
   // Android's loader has few slots for those, so only on request.
   if (callback_command(name)) return 0;
@@ -527,7 +527,7 @@ void register_graphics() {
 #undef ADAPT
   {
     std::lock_guard lock(registry_mutex);
-    gles_library = gles.get();
+    gles_library = gles.get(), egl_functions = egl_library.get();
     unsigned bound = 0;
     for (const auto& command : gl_commands())
       if (!callback_command(command.name))
