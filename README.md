@@ -53,6 +53,7 @@ The Android APK also runs on an ordinary 64-bit phone, without a headset. Import
 - **Look**: drag anywhere to turn your head. A tap points the right hand there and pulls its trigger.
 - **Hands**: press **Look** to switch. Each half of the screen then holds its hand where your finger is; tap, then touch again and hold to grab.
 - A short press of **LG** or **RG** keeps that hand closed until the next.
+- **Arm running**, for games such as Gorilla Tag that move by pushing off the ground: the left stick runs on the arms and **L3** jumps. It starts on in games with *gorilla* in their package name; elsewhere choose it under **⚙ → Left stick**.
 - **⚙** (or Back) opens the menu: turning by moving the phone, field of view, height, reach, frame rate, resolution, moving the controls, and quitting.
 - A gamepad works too. Its right stick looks around.
 

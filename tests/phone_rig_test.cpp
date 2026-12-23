@@ -158,11 +158,59 @@ TEST_CASE("walking moves the player where they look, in place of the left stick"
   auto s = clock.run(60);
   CHECK(s.hands[0].stick.y == 1);
   CHECK(s.head.position.z == 0);
-  rig.set(Setting::walk, 1);
+  rig.set(Setting::left_stick, float(LeftStick::walk));
   rig.look(kPi / 2, 0);  // left
   s = clock.run(60);
   CHECK(s.hands[0].stick.y == 0);
   CHECK(s.head.position.x < -1);
+}
+
+TEST_CASE("the left stick runs on the arms: a low hand always moves against the way ahead") {
+  Rig rig;
+  Clock clock{rig};
+  rig.set(Setting::left_stick, float(LeftStick::arms));
+  rig.look(-kPi / 2, -0.8f);  // facing right, looking down: down must stay down
+  rig.stick(Source::touch, 0, 0, 1);
+  auto before = clock.run(30);
+  CHECK(before.hands[0].stick.y == 0);  // not for the game
+  int pushes[2]{}, frames = 0;
+  float drawn = 0;
+  for (int i = 0; i < 120; ++i) {
+    const auto s = clock.run();
+    for (int h = 0; h < 2; ++h) {
+      const auto now = s.hands[h].aim.position, old = before.hands[h].aim.position;
+      if (now.y > 0.8f || old.y > 0.8f) continue;  // 0.8 m below the eyes: on the floor
+      ++pushes[h];
+      drawn += now.x - old.x;
+    }
+    ++frames;
+    before = s;
+  }
+  CHECK(pushes[0] > frames / 4);
+  CHECK(pushes[1] > frames / 4);
+  CHECK(drawn < -2);  // drawn back, so the player goes right
+  rig.stick(Source::touch, 0, 0, 0);
+  CHECK(clock.run(60).hands[0].aim.position.y > 1);  // at rest again, looking down
+}
+
+TEST_CASE("a click of the left stick jumps: both hands go down fast, once") {
+  Rig rig;
+  Clock clock{rig};
+  rig.set(Setting::left_stick, float(LeftStick::arms));
+  clock.run(30);
+  rig.button(Source::touch, Button::left_stick, 1);
+  float fastest = 0, lowest = 2;
+  for (int i = 0; i < 30; ++i) {
+    const auto s = clock.run();
+    rig.buttons_read();
+    rig.button(Source::touch, Button::left_stick, 0);
+    CHECK_FALSE(s.hands[0].stick_click);
+    fastest = std::min(fastest, std::max(s.hands[0].linear.y, s.hands[1].linear.y));
+    lowest = std::min(lowest, std::max(s.hands[0].aim.position.y, s.hands[1].aim.position.y));
+  }
+  CHECK(fastest < -3);
+  CHECK(lowest < 0.75f);
+  CHECK(clock.run(60).hands[0].aim.position.y > 1.2f);
 }
 
 TEST_CASE("the view has the screen's proportions, and settings stay within reason") {
@@ -180,7 +228,7 @@ TEST_CASE("the view has the screen's proportions, and settings stay within reaso
 TEST_CASE("a long gap between frames is one step, not a leap") {
   Rig rig;
   rig.stick(Source::touch, 0, 0, 1);
-  rig.set(Setting::walk, 1);
+  rig.set(Setting::left_stick, float(LeftStick::walk));
   auto s = rig.advance(kFrame);
   s = rig.advance(kFrame + 3'600'000'000'000);  // an hour in a pocket
   CHECK(std::abs(s.head.position.z) < 0.2f);

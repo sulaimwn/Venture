@@ -9,11 +9,14 @@ final class PhoneSettings {
     private final SharedPreferences store;
 
     float lookSpeed, fov, height, reach, opacity, scale;
-    boolean gyro, walk, latchGrips, vibration, padLooks, showControls;
-    int rate, lines;
+    boolean gyro, latchGrips, vibration, padLooks, showControls;
+    int rate, lines, leftStick;
+    private final boolean movesByHands;
 
     PhoneSettings(Context context) {
         store = context.getSharedPreferences("venture_phone", Context.MODE_PRIVATE);
+        // Gorilla Tag and its many kin know no other way to move.
+        movesByHands = context.getPackageName().toLowerCase(java.util.Locale.ROOT).contains("gorilla");
         read();
     }
 
@@ -25,7 +28,7 @@ final class PhoneSettings {
         opacity = store.getFloat("opacity", 0.5f);
         scale = store.getFloat("scale", 1);
         gyro = store.getBoolean("gyro", false);
-        walk = store.getBoolean("walk", false);
+        leftStick = store.getInt("leftStick", movesByHands ? PhoneRuntime.STICK_SWINGS_ARMS : PhoneRuntime.STICK_GAME);
         latchGrips = store.getBoolean("latchGrips", true);
         vibration = store.getBoolean("vibration", true);
         padLooks = store.getBoolean("padLooks", true);
@@ -37,7 +40,7 @@ final class PhoneSettings {
     void save() {
         store.edit().putFloat("lookSpeed", lookSpeed).putFloat("fov", fov).putFloat("height", height)
                 .putFloat("reach", reach).putFloat("opacity", opacity).putFloat("scale", scale)
-                .putBoolean("gyro", gyro).putBoolean("walk", walk).putBoolean("latchGrips", latchGrips)
+                .putBoolean("gyro", gyro).putInt("leftStick", leftStick).putBoolean("latchGrips", latchGrips)
                 .putBoolean("vibration", vibration).putBoolean("padLooks", padLooks)
                 .putBoolean("showControls", showControls).putInt("rate", rate).putInt("lines", lines).apply();
         apply();
@@ -63,7 +66,7 @@ final class PhoneSettings {
         PhoneRuntime.set(PhoneRuntime.VERTICAL_FOV, fov);
         PhoneRuntime.set(PhoneRuntime.EYE_HEIGHT, height);
         PhoneRuntime.set(PhoneRuntime.REACH, reach);
-        PhoneRuntime.set(PhoneRuntime.WALK, walk ? 1 : 0);
+        PhoneRuntime.set(PhoneRuntime.LEFT_STICK_USE, leftStick);
         PhoneRuntime.set(PhoneRuntime.REFRESH_RATE, rate);
         PhoneRuntime.vibration = vibration;
     }

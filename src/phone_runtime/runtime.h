@@ -104,6 +104,7 @@ struct Session : Object, std::enable_shared_from_this<Session> {
   bool running = false, exiting = false;
   // Frame order and pace.
   bool frame_waited = false, frame_begun = false;
+  std::string last_drop;  // why the last frame was not shown, logged when it changes
   unsigned extra_waits = 0;  // frames waited for while an earlier one had not begun
   std::int64_t next_frame = 0;
   std::condition_variable_any begun;

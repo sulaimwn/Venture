@@ -577,10 +577,24 @@ API end_frame(XrSession handle, const XrFrameEndInfo* info) {
     out = at.pose;
     return at.valid;
   };
+  // Says once why frames stop reaching the screen, and what the game sent.
+  const auto dropped = [&](std::string why) {
+    if (why == session->last_drop) return;
+    session->last_drop = why;
+    if (why.empty()) return;
+    for (std::uint32_t i = 0; i < info->layerCount && info->layers; ++i)
+      why += info->layers[i] ? ", layer type " + std::to_string(int(info->layers[i]->type)) : ", null layer";
+    PHONE_WARN("frame not shown: %s", why.c_str());
+  };
   std::vector<Draw> draws;
-  if (const auto result = build_draws(*info, context, draws); XR_FAILED(result)) return result;
+  if (const auto result = build_draws(*info, context, draws); XR_FAILED(result)) {
+    dropped("refused with " + std::to_string(int(result)));
+    return result;
+  }
   session->frame_begun = false;
-  if (draws.empty() || !visible_state(session->state)) return XR_SUCCESS;
+  if (!visible_state(session->state)) return XR_SUCCESS;
+  dropped(draws.empty() ? "nothing to draw in " + std::to_string(info->layerCount) + " layers" : "");
+  if (draws.empty()) return XR_SUCCESS;
   lock.unlock();
   std::lock_guard drawing(session->present);
   if (session->compositor) session->compositor->present(draws);

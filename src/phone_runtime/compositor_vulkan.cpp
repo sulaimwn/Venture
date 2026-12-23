@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstring>
+#include <utility>
 
 namespace venture::phone {
 namespace {
@@ -456,11 +457,15 @@ class VulkanCompositor final : public Compositor {
     const auto d = device_->device;
     const auto p = device_->physical;
     VkBool32 supported = VK_FALSE;
-    vkGetPhysicalDeviceSurfaceSupportKHR(p, device_->family, surface_, &supported);
+    const auto support = vkGetPhysicalDeviceSurfaceSupportKHR(p, device_->family, surface_, &supported);
     VkSurfaceCapabilitiesKHR surface{};
-    if (!supported || vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p, surface_, &surface) != VK_SUCCESS ||
-        !surface.currentExtent.width || !surface.currentExtent.height)
+    const auto able = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(p, surface_, &surface);
+    if (!supported || able != VK_SUCCESS || !surface.currentExtent.width || !surface.currentExtent.height) {
+      if (!std::exchange(told_, true))
+        PHONE_WARN("the game's Vulkan queue family %u cannot show on the screen yet: %d, %d, supported %u, %ux%u",
+                   device_->family, support, able, supported, surface.currentExtent.width, surface.currentExtent.height);
       return false;
+    }
     std::uint32_t count = 0;
     vkGetPhysicalDeviceSurfaceFormatsKHR(p, surface_, &count, nullptr);
     std::vector<VkSurfaceFormatKHR> formats(count);
@@ -704,7 +709,7 @@ class VulkanCompositor final : public Compositor {
   std::array<VkPipeline, 2> pipelines_{};
   std::vector<Target> targets_;
   std::uint64_t generation_ = 0;
-  bool usable_ = false;
+  bool usable_ = false, told_ = false;
 };
 }  // namespace
 

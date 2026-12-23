@@ -24,9 +24,15 @@ enum class Setting {
   vertical_fov,   // degrees
   eye_height,     // metres above the floor
   reach,          // metres from the eyes to a hand that follows a finger
-  walk,           // non-zero: the left stick walks the player through the room
+  left_stick,     // what the left stick does: a LeftStick
   refresh_rate,   // Hz
   count
+};
+
+enum class LeftStick {
+  game,  // the game reads it
+  walk,  // it walks the player through the room
+  arms   // the arms push the player along the floor, for games that move by the hands; a click jumps
 };
 
 struct HandState {
@@ -98,6 +104,8 @@ class Rig {
   std::array<std::array<XrVector2f, 2>, std::size_t(Source::count)> sticks_{};
   std::array<Hand, 2> hands_;
   std::deque<Tap> taps_;
+  float stride_ = 0;    // of the running arms, in steps
+  float jump_ = -1;     // seconds into a jump, or none
   std::int64_t last_ = 0;
   RigState state_;
 };

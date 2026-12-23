@@ -86,7 +86,8 @@ final class PhoneMenu {
         heading("Hands");
         slider("Reach", 0.3f, 1.1f, "%.2f m", () -> settings.reach, v -> settings.reach = v);
         toggle("Tap a grip to keep it closed", () -> settings.latchGrips, v -> settings.latchGrips = v);
-        toggle("Left stick walks around the room", () -> settings.walk, v -> settings.walk = v);
+        named("Left stick", new String[] {"for the game", "walks around the room", "runs on the arms, L3 jumps"},
+                () -> settings.leftStick, v -> settings.leftStick = v);
         toggle("Vibration", () -> settings.vibration, v -> settings.vibration = v);
         heading("Controls");
         toggle("Show touch controls", () -> settings.showControls, v -> settings.showControls = v);
@@ -183,6 +184,17 @@ final class PhoneMenu {
             settings.save();
         });
         list.addView(view);
+    }
+
+    private void named(String name, String[] values, Get<Integer> get, Set<Integer> set) {
+        Button view = button("", null);
+        view.setText(name + ": " + values[get.get()]);
+        view.setOnClickListener(v -> {
+            set.set((get.get() + 1) % values.length);
+            settings.save();
+            view.setText(name + ": " + values[get.get()]);
+        });
+        row(view);
     }
 
     private void choice(String name, int[] values, String unit, Get<Integer> get, Set<Integer> set) {

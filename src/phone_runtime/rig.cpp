@@ -17,6 +17,11 @@ constexpr float kFollow = 0.035f, kReturn = 0.10f, kVelocity = 0.03f;
 // A tap points, presses, lets go, then rests, each at least this long (nanoseconds).
 constexpr std::int64_t kTapPoint = 100'000'000, kTapPress = 130'000'000, kTapRest = 150'000'000;
 constexpr float kTapReach = 0.35f, kWalkSpeed = 1.4f;
+// The running arms: strides a second, how far a hand is drawn back, how far
+// below the eyes it presses and how high it swings forward (metres).
+constexpr float kSteps = 2, kStride = 0.7f, kArm = 0.85f, kLift = 0.35f, kSwing = 0.012f;
+// A jump: arms up, thrown down, then done (seconds).
+constexpr float kJumpLift = 0.12f, kJumpDown = 0.22f, kJumpEnd = 0.34f;
 
 float blend(float dt, float time) { return 1 - std::exp(-dt / time); }
 
@@ -35,7 +40,7 @@ Rig::Rig() {
   settings_[std::size_t(Setting::vertical_fov)] = 75;
   settings_[std::size_t(Setting::eye_height)] = 1.6f;
   settings_[std::size_t(Setting::reach)] = 0.6f;
-  settings_[std::size_t(Setting::walk)] = 0;
+  settings_[std::size_t(Setting::left_stick)] = float(LeftStick::game);
   settings_[std::size_t(Setting::refresh_rate)] = 60;
   height_ = settings_[std::size_t(Setting::eye_height)];
   for (int i = 0; i < 2; ++i) {
@@ -166,7 +171,13 @@ RigState Rig::advance(std::int64_t now) {
   for (const auto& source : sticks_)
     for (int i = 0; i < 2; ++i)
       if (std::hypot(source[i].x, source[i].y) > std::hypot(sticks[i].x, sticks[i].y)) sticks[i] = source[i];
-  if (settings_[std::size_t(Setting::walk)] != 0) {
+  const auto left_stick = LeftStick(int(settings_[std::size_t(Setting::left_stick)]));
+  XrVector2f run{};
+  if (left_stick == LeftStick::arms) {
+    run = sticks[0];
+    sticks[0] = {};
+  }
+  if (left_stick == LeftStick::walk) {
     feet_ = feet_ + rotate(about_y(yaw_), {sticks[0].x, 0, -sticks[0].y}) * (kWalkSpeed * dt);
     sticks[0] = {};
   }
@@ -185,6 +196,29 @@ RigState Rig::advance(std::int64_t now) {
     else if (tap.pressed && !tap.released && tap.press_read && now - tap.pressed >= kTapPress) tap.released = now;
   }
 
+  // Running: each hand in turn is put down ahead and drawn back along the
+  // floor, then lifted forward again. A jump lifts both and throws them down.
+  const float pace = std::min(1.f, std::hypot(run.x, run.y));
+  const bool running = pace > 0.15f;
+  stride_ = running ? std::fmod(stride_ + dt * kSteps * (0.5f + 0.5f * pace), 1.f) : 0;
+  const bool leaps = left_stick == LeftStick::arms && pressed(Button::left_stick) > 0.5f;
+  if (jump_ >= 0) jump_ += dt;
+  if (jump_ >= kJumpEnd && !leaps) jump_ = -1;
+  if (jump_ < 0 && leaps) jump_ = 0;
+  const auto swing = [&](int hand) {
+    const auto ahead = rotate(about_y(yaw_), running ? XrVector3f{run.x / pace, 0, -run.y / pace} : XrVector3f{0, 0, -1});
+    const auto side = rotate(about_y(yaw_), {hand ? 0.22f : -0.22f, 0, 0});
+    if (jump_ >= 0) {
+      const float down = std::clamp((jump_ - kJumpLift) / (kJumpDown - kJumpLift), 0.f, 1.f);
+      return side + ahead * (0.25f - 0.45f * down) + XrVector3f{0, -0.25f - (kArm - 0.05f) * down, 0};
+    }
+    const float phase = std::fmod(stride_ + 0.5f * hand, 1.f) * 2;
+    if (phase < 1) return side + ahead * (kStride * (0.5f - phase)) + XrVector3f{0, -kArm, 0};
+    const float back = phase - 1;
+    return side + ahead * (kStride * (back - 0.5f)) + XrVector3f{0, kLift * std::sin(kPi * back) - kArm, 0};
+  };
+  const bool swinging = running || (jump_ >= 0 && jump_ < kJumpEnd);
+
   for (int i = 0; i < 2; ++i) {
     auto& h = hands_[i];
     const bool taps = i == 1 && tapping;
@@ -195,6 +229,13 @@ RigState Rig::advance(std::int64_t now) {
       direction = taps ? ray(taps_.front().x, taps_.front().y) : ray(h.x, h.y);
       position = direction * (taps ? kTapReach : settings_[std::size_t(Setting::reach)]);
       follow = kFollow;
+    }
+    if (swinging && !h.held && !taps) {
+      // Down is down wherever the player looks.
+      const auto level = inverse(state_.head.orientation);
+      position = rotate(level, swing(i));
+      direction = rotate(level, rotate(about_y(yaw_), normalized(XrVector3f{0, -0.4f, -1})));
+      follow = kSwing;
     }
     // A tap must point at its target before the trigger goes down.
     const float t = first || taps ? 1 : blend(dt, follow);
@@ -210,7 +251,7 @@ RigState Rig::advance(std::int64_t now) {
     s.stick = sticks[i];
     s.primary = pressed(i ? Button::a : Button::x) > 0.5f;
     s.secondary = pressed(i ? Button::b : Button::y) > 0.5f;
-    s.stick_click = pressed(i ? Button::right_stick : Button::left_stick) > 0.5f;
+    s.stick_click = pressed(i ? Button::right_stick : Button::left_stick) > 0.5f && (i || left_stick != LeftStick::arms);
     s.menu = i == 0 && pressed(Button::menu) > 0.5f;
     if (first) continue;
     const float v = blend(dt, kVelocity);
