@@ -584,6 +584,16 @@ namespace {
 // libraries and catch the UnsatisfiedLinkError (Unity tries liblibhaptics_sdk.so
 // before libhaptics_sdk.so); one that does not closes with a FATAL EXCEPTION.
 struct AbsentLibrary : std::runtime_error { using std::runtime_error::runtime_error; };
+// What the libraries loaded so far import and nothing here has, each once: a call of it ends the game.
+void log_unresolved() {
+  static std::mutex mutex;
+  static std::set<std::string> logged;
+  std::lock_guard lock(mutex);
+  std::string names;
+  for (auto& name : Linker::get().unresolved_symbols())
+    if (logged.insert(name).second) names += " " + name;
+  if (!names.empty()) log::info("linker", "Not here, if the game calls it:{}", names);
+}
 }  // namespace
 bool load_guest_library(const std::string& name, void* loader_ref, std::string* error) {
   std::shared_ptr<Loaded> record;
@@ -607,6 +617,7 @@ bool load_guest_library(const std::string& name, void* loader_ref, std::string* 
       if (absent) throw AbsentLibrary(text);
       throw std::runtime_error(text);
     }
+    log_unresolved();
     {
       std::unique_lock lock(libraries_mutex);
       for (auto existing : libraries)

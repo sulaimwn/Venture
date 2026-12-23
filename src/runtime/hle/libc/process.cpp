@@ -533,6 +533,8 @@ void register_process(HleLibrary& lib) {
   B("getegid", uid);
   B("setuid", setuid_fn);
   B("setgid", setuid_fn);
+  B("seteuid", setuid_fn);  // RTCWQuest, before anything else
+  B("setegid", setuid_fn);
   B("getpagesize", pagesize);
   // Functions that return a constant export guest code (MOVW/MOVZ, return):
   // a host call costs far more than the function, and getpagesize alone took
