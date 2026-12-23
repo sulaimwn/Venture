@@ -4,6 +4,11 @@
 
 #include <android/native_window_jni.h>
 
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+
 namespace {
 using namespace venture::phone;
 JavaVM* g_vm = nullptr;
@@ -25,6 +30,20 @@ void java_vibrate(int milliseconds, int strength) {
   }
   if (attached) g_vm->DetachCurrentThread();
 }
+
+// VrApi games ask for the field of view before there is a session: Venture's
+// libvrapi (hle/vrapi/properties.cpp) finds it here, in whole degrees. On the
+// UI thread only.
+void publish_view() {
+  static std::string last;
+  const auto fov = rig().fov();
+  char text[32];
+  std::snprintf(text, sizeof(text), "%d %d", int(std::lround(fov.angleRight * 360 / 3.14159265f)),
+                int(std::lround(fov.angleUp * 360 / 3.14159265f)));
+  if (last == text) return;
+  last = text;
+  setenv("VENTURE_PHONE_FOV", text, 1);
+}
 }  // namespace
 
 #define NATIVE(type, name) \
@@ -38,10 +57,12 @@ NATIVE(void, start)(JNIEnv* env, jclass type, jint width, jint height) {
   else set_vibrate(java_vibrate);
   set_view_size(std::uint32_t(width), std::uint32_t(height));
   if (height > 0) rig().set_aspect(float(width) / float(height));
+  publish_view();
   PHONE_LOG("phone runtime ready, %dx%d for each eye", width, height);
 }
 NATIVE(void, surface)(JNIEnv* env, jclass, jobject surface, jint width, jint height) {
   if (width > 0 && height > 0) rig().set_aspect(float(width) / float(height));
+  publish_view();
   screen().set(surface ? ANativeWindow_fromSurface(env, surface) : nullptr);
 }
 NATIVE(void, visible)(JNIEnv*, jclass, jboolean visible) { set_visible(visible); }
@@ -56,4 +77,7 @@ NATIVE(void, hold)(JNIEnv*, jclass, jint hand, jfloat x, jfloat y) { rig().hold(
 NATIVE(void, release)(JNIEnv*, jclass, jint hand) { rig().release(hand); }
 NATIVE(void, tap)(JNIEnv*, jclass, jfloat x, jfloat y) { rig().tap(x, y); }
 NATIVE(void, recenter)(JNIEnv*, jclass) { rig().recenter(); }
-NATIVE(void, set)(JNIEnv*, jclass, jint setting, jfloat value) { rig().set(Setting(setting), value); }
+NATIVE(void, set)(JNIEnv*, jclass, jint setting, jfloat value) {
+  rig().set(Setting(setting), value);
+  if (Setting(setting) == Setting::vertical_fov) publish_view();
+}

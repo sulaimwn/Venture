@@ -5,8 +5,10 @@
 //
 // Straight ahead red, right green, left blue, behind yellow, above white, a
 // grey floor; the left hand magenta, the right cyan, a white point where each
-// aims, and an orange panel with a white upper half. The right eye, which a
-// phone never shows, is all red. PHONE_GAME_VULKAN picks Vulkan; without it
+// aims, and on the right an orange panel with a white upper half. On the left
+// the same panel upside down, as a game that stores its rows the other way
+// submits it. The right eye, which a phone never shows, is all red, and its
+// picture starts before its image does, as OVRPlugin's may. PHONE_GAME_VULKAN picks Vulkan; without it
 // OpenGL ES, with one image array for both eyes.
 #include <android/log.h>
 #include <android/native_activity.h>
@@ -142,7 +144,7 @@ struct Graphics {
     VkFenceCreateInfo fences{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
     CHECK(vkCreateFence(device, &fences, nullptr, &fence) == VK_SUCCESS);
     VkAttachmentDescription attachment{};
-    attachment.format = VkFormat(kFormat);
+    attachment.format = VK_FORMAT_R8G8B8A8_UNORM;
     attachment.samples = VK_SAMPLE_COUNT_1_BIT;
     attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
     attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -162,11 +164,13 @@ struct Graphics {
     binding.queueFamilyIndex = family;
     return true;
   }
+  static float encoded(float v) { return v <= 0.0031308f ? v * 12.92f : 1.055f * std::pow(v, 1 / 2.4f) - 0.055f; }
   bool draw(const Image& image, int, int width, int height, Color background, const std::vector<Square>& squares) {
     VkImageViewCreateInfo views{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     views.image = image.image;
     views.viewType = VK_IMAGE_VIEW_TYPE_2D;
-    views.format = VkFormat(kFormat);
+    // As Unity does with a Quest's sRGB images: it then encodes the colours itself.
+    views.format = VK_FORMAT_R8G8B8A8_UNORM;
     views.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
     VkImageView view{};
     CHECK(vkCreateImageView(device, &views, nullptr, &view) == VK_SUCCESS);
@@ -180,7 +184,7 @@ struct Graphics {
     CHECK(vkCreateFramebuffer(device, &buffers, nullptr, &framebuffer) == VK_SUCCESS);
     VkCommandBufferBeginInfo begin{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
     vkBeginCommandBuffer(commands, &begin);
-    VkClearValue clear{{{background.r, background.g, background.b, 1}}};
+    VkClearValue clear{{{encoded(background.r), encoded(background.g), encoded(background.b), 1}}};
     VkRenderPassBeginInfo render{VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
     render.renderPass = pass;
     render.framebuffer = framebuffer;
@@ -193,7 +197,7 @@ struct Graphics {
       const auto py = [&](float v) { return std::clamp(int((1 - v) / 2 * height), 0, height); };  // row 0 on top
       const int x = px(s.x0), y = py(s.y1), w = px(s.x1) - x, h = py(s.y0) - y;
       if (w <= 0 || h <= 0) continue;
-      const VkClearAttachment color{VK_IMAGE_ASPECT_COLOR_BIT, 0, {{{s.color.r, s.color.g, s.color.b, 1}}}};
+      const VkClearAttachment color{VK_IMAGE_ASPECT_COLOR_BIT, 0, {{{encoded(s.color.r), encoded(s.color.g), encoded(s.color.b), 1}}}};
       const VkClearRect rect{{{x, y}, {std::uint32_t(w), std::uint32_t(h)}}, 0, 1};
       vkCmdClearAttachments(commands, 1, &color, 1, &rect);
     }
@@ -287,12 +291,13 @@ bool play(ANativeActivity* activity, JavaVM* vm) {
     XR(xrInitializeLoaderKHR(reinterpret_cast<XrLoaderInitInfoBaseHeaderKHR*>(&init)));
   }
   FN(xrCreateInstance);
-  const char* extensions[]{XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, kGraphics, "XR_FB_foveation"};
+  const char* extensions[]{XR_KHR_ANDROID_CREATE_INSTANCE_EXTENSION_NAME, kGraphics, XR_FB_COMPOSITION_LAYER_IMAGE_LAYOUT_EXTENSION_NAME,
+                           "XR_FB_foveation"};
   XrInstanceCreateInfoAndroidKHR android{XR_TYPE_INSTANCE_CREATE_INFO_ANDROID_KHR, nullptr, vm, activity->clazz};
   XrInstanceCreateInfo create{XR_TYPE_INSTANCE_CREATE_INFO, &android};
   std::strcpy(create.applicationInfo.applicationName, "Phone game");
   create.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 34);
-  create.enabledExtensionCount = 3;  // the last is Venture's Quest layer's
+  create.enabledExtensionCount = 4;  // the last is Venture's Quest layer's
   create.enabledExtensionNames = extensions;
   XR(xrCreateInstance(&create, &g_instance));
 
@@ -514,7 +519,7 @@ bool play(ANativeActivity* activity, JavaVM* vm) {
         shown[e] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW};
         shown[e].pose = views[e].pose;
         shown[e].fov = views[e].fov;
-        shown[e].subImage = {chain.handle, {{0, 0}, {width, height}}, std::uint32_t(Graphics::kArray ? e : 0)};
+        shown[e].subImage = {chain.handle, {{e ? -32 : 0, 0}, {width + (e ? 0 : 1), height}}, std::uint32_t(Graphics::kArray ? e : 0)};
       }
       XR(xrReleaseSwapchainImage(eyes[0].handle, nullptr));
       if (!Graphics::kArray) XR(xrReleaseSwapchainImage(eyes[1].handle, nullptr));
@@ -529,10 +534,16 @@ bool play(ANativeActivity* activity, JavaVM* vm) {
     quad.subImage = {panel.handle, {{0, 0}, {panel.width, panel.height}}, 0};
     quad.pose = {{0, 0, 0, 1}, {0.9f, 2, -3}};
     quad.size = {0.6f, 0.3f};
+    XrCompositionLayerImageLayoutFB layout{XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB, nullptr,
+                                           XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB};
+    auto turned = quad;
+    turned.next = &layout;
+    turned.pose.position.x = -0.9f;
     const XrCompositionLayerBaseHeader* layers[]{reinterpret_cast<XrCompositionLayerBaseHeader*>(&world),
-                                                 reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad)};
+                                                 reinterpret_cast<XrCompositionLayerBaseHeader*>(&quad),
+                                                 reinterpret_cast<XrCompositionLayerBaseHeader*>(&turned)};
     XrFrameEndInfo end{XR_TYPE_FRAME_END_INFO, nullptr, state.predictedDisplayTime, XR_ENVIRONMENT_BLEND_MODE_OPAQUE,
-                       state.shouldRender ? 2u : 0u, layers};
+                       state.shouldRender ? 3u : 0u, layers};
     XR(xrEndFrame(session, &end));
     if (++frame % 120 == 0) LOG("frame %d", frame);
   }

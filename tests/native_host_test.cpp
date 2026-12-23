@@ -301,6 +301,53 @@ TEST_CASE("A fresh standalone headset gets documented launch tags without guessi
   CHECK(other.launch_metadata.empty());
 }
 
+TEST_CASE("a phone is one whatever its own apps declare, and a headset never is") {
+  nh::HostProfile phone{.abis = {"arm64-v8a"}, .android_api = 36,
+                        .launch_categories = {"android.intent.category.APP_BROWSER", "android.intent.category.BROWSABLE"},
+                        .launch_metadata = {{"com.samsung.android.vr.application.mode", "dual"}}};
+  phone.xr_permissions = {"android.permission.HAND_TRACKING"};
+  CHECK(nh::is_phone(phone, true, false));
+  CHECK_FALSE(nh::is_phone(phone, false, false));  // no touchscreen of its own
+  CHECK_FALSE(nh::is_phone(phone, true, true));    // a runtime the system provides
+  CHECK_FALSE(nh::is_phone(meta_host(), true, false));
+  CHECK_FALSE(nh::is_phone(other_host(), true, false));
+  for (const char* vendor : {"Pico", "Pimax"}) {
+    auto headset = nh::HostProfile{.abis = {"arm64-v8a"}, .android_api = 34};
+    nh::complete_launch_markers(headset, vendor, vendor, vendor);
+    CHECK_FALSE(nh::is_phone(headset, true, false));
+  }
+  auto android_xr = phone;
+  android_xr.xr_system_libraries = {{"arm64-v8a", "libopenxr.google.so"}};
+  CHECK_FALSE(nh::is_phone(android_xr, true, false));
+}
+
+TEST_CASE("on a phone's screen a game carries Venture's runtime and requires no headset library") {
+  auto doc = quest_manifest();
+  const auto xml = compile(doc);
+  const auto apk = nh::profile(android::parse_manifest(xml), quest_entries());
+  const auto host = nh::on_phone_screen({.abis = {"arm64-v8a"}, .android_api = 36,
+                                         .launch_categories = {"android.intent.category.APP_BROWSER"}});
+  CHECK(host.phone_screen);
+  CHECK(host.xr_extensions.contains("XR_KHR_opengl_es_enable"));
+  CHECK(host.xr_extensions.contains("XR_KHR_vulkan_enable2"));
+  const auto plan = nh::plan(apk, host);
+  CHECK(plan.blockers.empty());
+  CHECK(plan.phone_runtime);
+  CHECK(plan.supplies_xr_loader());
+  CHECK_FALSE(plan.lower_api_version);
+  CHECK(plan.add_categories.empty());  // a browser's are not a game's
+  const auto adapted = android::parse_manifest(nh::adapt_manifest(xml, plan));
+  CHECK(has(adapted.permissions, "android.permission.VIBRATE"));
+  // Elsewhere nothing of it is added.
+  const auto headset = nh::plan(apk, other_host());
+  CHECK_FALSE(headset.phone_runtime);
+  CHECK_FALSE(has(android::parse_manifest(nh::adapt_manifest(xml, headset)).permissions, "android.permission.VIBRATE"));
+  // A game that reaches a headset by itself cannot be shown.
+  auto own_way = apk;
+  own_way.slices["arm64-v8a"] = {"libOVRPlugin.so", "libmain.so"};
+  CHECK_FALSE(nh::plan(own_way, host).blockers.empty());
+}
+
 TEST_CASE("Horizon Java clients can start the Platform broker without a legacy native loader") {
   auto doc = quest_manifest();
   doc.children.insert(doc.children.begin(), Node{"uses-horizonos-supplement",

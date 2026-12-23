@@ -46,6 +46,18 @@ No virtual machine. Free and open source.
 3. Pick a game in your library and choose **Install**.
 4. Start your headset's runtime, then choose **Play**.
 
+### On an Android phone
+
+The Android APK also runs on an ordinary 64-bit phone, without a headset. Import an APK you have, choose **Play** and confirm the install: the game shows on the phone's screen, one eye full screen, with touch controls in place of the headset and controllers.
+
+- **Look**: drag anywhere to turn your head. A tap points the right hand there and pulls its trigger.
+- **Hands**: press **Look** to switch. Each half of the screen then holds its hand where your finger is; tap, then touch again and hold to grab.
+- A short press of **LG** or **RG** keeps that hand closed until the next.
+- **⚙** (or Back) opens the menu: turning by moving the phone, field of view, height, reach, frame rate, resolution, moving the controls, and quitting.
+- A gamepad works too. Its right stick looks around.
+
+Expect limits. Games made for tracked hands are awkward by touch, games that need hand tracking, passthrough or 32-bit code do not run, and heavy ones may be slow: lower the resolution in the menu. Google Play Protect may warn about a game built for an older Android; whether to install it is your decision.
+
 ### Mixed reality (passthrough)
 
 Supported games show your surroundings by default. To stay in VR, turn off **Settings → Runtime → Passthrough (mixed reality)**. See [Mixed Reality](https://github.com/Villagers654/Venture/wiki/Mixed-Reality) for supported setups and streaming options.

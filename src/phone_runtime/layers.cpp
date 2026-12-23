@@ -58,11 +58,15 @@ void add_grid(int columns, int rows, const Projection& project, const Rect& r, A
     }
 }
 
+// A rect that hangs over the image's edge is taken, as a Quest does: Unreal's
+// Meta plugin rounds a pixel past it and OVRPlugin starts before it. The
+// sampler repeats the edge there.
 XrResult check(const XrSwapchainSubImage& sub, const LayerContext& context, LayerImage& image) {
   if (!context.image(sub.swapchain, image) || image.faces != 1) return XR_ERROR_LAYER_INVALID;
   const auto& r = sub.imageRect;
-  if (r.offset.x < 0 || r.offset.y < 0 || r.extent.width <= 0 || r.extent.height <= 0 ||
-      std::int64_t(r.offset.x) + r.extent.width > image.width || std::int64_t(r.offset.y) + r.extent.height > image.height)
+  const std::int64_t width = image.width, height = image.height;
+  if (r.extent.width <= 0 || r.extent.height <= 0 || r.offset.x >= width || r.offset.y >= height ||
+      std::int64_t(r.offset.x) + r.extent.width <= 0 || std::int64_t(r.offset.y) + r.extent.height <= 0)
     return XR_ERROR_SWAPCHAIN_RECT_INVALID;
   return XR_SUCCESS;
 }
@@ -95,12 +99,17 @@ XrResult build_draws(const XrFrameEndInfo& info, const LayerContext& context, st
     Draw draw;
     draw.blend = header->layerFlags & XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
     draw.premultiplied = !(header->layerFlags & XR_COMPOSITION_LAYER_UNPREMULTIPLIED_ALPHA_BIT);
+    bool flip = false;  // the image's rows run the other way
     for (auto* item = static_cast<const XrBaseInStructure*>(header->next); item; item = item->next)
       if (item->type == XR_TYPE_COMPOSITION_LAYER_COLOR_SCALE_BIAS_KHR) {
         const auto& color = *reinterpret_cast<const XrCompositionLayerColorScaleBiasKHR*>(item);
         draw.scale = color.colorScale;
         draw.bias = color.colorBias;
+      } else if (item->type == XR_TYPE_COMPOSITION_LAYER_IMAGE_LAYOUT_FB && context.image_layout) {
+        flip = reinterpret_cast<const XrCompositionLayerImageLayoutFB*>(item)->flags &
+               XR_COMPOSITION_LAYER_IMAGE_LAYOUT_VERTICAL_FLIP_BIT_FB;
       }
+    const bool bottom_up = context.bottom_up != flip;
     LayerImage image;
     const auto use = [&](const XrSwapchainSubImage& sub) {
       const auto result = check(sub, context, image);
@@ -115,13 +124,14 @@ XrResult build_draws(const XrFrameEndInfo& info, const LayerContext& context, st
         const auto& layer = *reinterpret_cast<const XrCompositionLayerProjection*>(header);
         if (layer.viewCount != 2 || !layer.views) return XR_ERROR_VALIDATION_FAILURE;
         LayerImage other;
-        if (const auto result = check(layer.views[1].subImage, context, other); XR_FAILED(result)) return result;
+        // The right eye is not shown: only its image has to exist.
+        if (!context.image(layer.views[1].subImage.swapchain, other) || other.faces != 1) return XR_ERROR_LAYER_INVALID;
         const auto& view = layer.views[0];
         if (const auto result = use(view.subImage); XR_FAILED(result)) return result;
         // Each picture lies at its own directions; the eye does not move from it.
         const auto turn = in_eye(view.pose).orientation;
         const Projection f(view.fov);
-        add_grid(1, 1, project, picture(view.subImage, image, context.bottom_up), [&](float s, float t) {
+        add_grid(1, 1, project, picture(view.subImage, image, bottom_up), [&](float s, float t) {
           return rotate(turn, {f.left + (f.right - f.left) * s, f.down + (f.up - f.down) * t, -1});
         }, draw.triangles);
         break;
@@ -131,7 +141,7 @@ XrResult build_draws(const XrFrameEndInfo& info, const LayerContext& context, st
         if (const auto result = use(layer.subImage); XR_FAILED(result)) return result;
         if (layer.eyeVisibility == XR_EYE_VISIBILITY_RIGHT) continue;
         const auto pose = in_eye(layer.pose);
-        add_grid(1, 1, project, picture(layer.subImage, image, context.bottom_up), [&](float s, float t) {
+        add_grid(1, 1, project, picture(layer.subImage, image, bottom_up), [&](float s, float t) {
           return pose.position + rotate(pose.orientation, {(s - 0.5f) * layer.size.width, (t - 0.5f) * layer.size.height, 0});
         }, draw.triangles);
         break;
@@ -145,7 +155,7 @@ XrResult build_draws(const XrFrameEndInfo& info, const LayerContext& context, st
         const bool endless = layer.radius <= 0 || !std::isfinite(layer.radius);
         const float radius = endless ? 1 : layer.radius;
         const float height = radius * layer.centralAngle / layer.aspectRatio;
-        add_grid(32, 1, project, picture(layer.subImage, image, context.bottom_up), [&](float s, float t) {
+        add_grid(32, 1, project, picture(layer.subImage, image, bottom_up), [&](float s, float t) {
           const float angle = (s - 0.5f) * layer.centralAngle;
           const auto p = rotate(pose.orientation, {radius * std::sin(angle), (t - 0.5f) * height, -radius * std::cos(angle)});
           return endless ? p : pose.position + p;
@@ -159,7 +169,7 @@ XrResult build_draws(const XrFrameEndInfo& info, const LayerContext& context, st
         const auto pose = in_eye(layer.pose);
         const bool endless = layer.radius <= 0 || !std::isfinite(layer.radius);
         const float radius = endless ? 1 : layer.radius;
-        add_grid(48, 24, project, picture(layer.subImage, image, context.bottom_up), [&](float s, float t) {
+        add_grid(48, 24, project, picture(layer.subImage, image, bottom_up), [&](float s, float t) {
           const float across = (s - 0.5f) * layer.centralHorizontalAngle;
           const float up = layer.lowerVerticalAngle + (layer.upperVerticalAngle - layer.lowerVerticalAngle) * t;
           const auto p = rotate(pose.orientation, {radius * std::cos(up) * std::sin(across), radius * std::sin(up),
@@ -189,7 +199,8 @@ XrResult build_draws(const XrFrameEndInfo& info, const LayerContext& context, st
           return (rect.offset.x + (s * layer.scale.x + layer.bias.x) * rect.extent.width) / image.width;
         };
         const auto v = [&](float r) {
-          return (rect.offset.y + (r * layer.scale.y + layer.bias.y) * rect.extent.height) / image.height;
+          const float row = r * layer.scale.y + layer.bias.y;
+          return (rect.offset.y + (flip ? 1 - row : row) * rect.extent.height) / image.height;
         };
         add_grid(48, 24, project, {u(s0), v(r0), u(s1), v(r1)}, [&](float s, float t) {
           const float row = r0 + (r1 - r0) * t;

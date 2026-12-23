@@ -37,6 +37,16 @@ final class Device {
                             context.getResources().getDisplayMetrics().density};
     }
 
+    /** Whether this is a phone, held in a hand: a small touchscreen on a device that tracks no head. */
+    static boolean phone() {
+        android.content.pm.PackageManager packages = Native.appContext.getPackageManager();
+        return Native.appContext.getResources().getConfiguration().smallestScreenWidthDp < 600
+                && packages.hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN_MULTITOUCH)
+                && !packages.hasSystemFeature("android.hardware.vr.headtracking")
+                && !packages.hasSystemFeature("android.software.xr.immersive")
+                && !packages.hasSystemFeature("android.software.xr.api.openxr");
+    }
+
     /** Opens a link in the device's browser; false when nothing can show it. */
     static boolean openUrl(String url) {
         try {

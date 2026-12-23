@@ -348,6 +348,7 @@ protected:
   std::unique_ptr<Worker> headset_worker_;
   std::mutex headset_status_mutex_;
   std::string headset_status_;  // the install's latest step, shown as the notice
+  std::string headset_step_;    // and on the game's page until it has started
   mutable std::mutex adb_mutex_;       // read by the download thread
   // trial(): records read from disk at most every few seconds, by app id.
   struct TrialSeen {

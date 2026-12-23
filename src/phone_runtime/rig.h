@@ -78,7 +78,11 @@ class Rig {
     XrVector3f position, direction;  // from the eyes, after smoothing
     HandState state;
   };
-  struct Tap { float x, y; std::int64_t start; };
+  struct Tap {
+    float x, y;
+    std::int64_t start = 0, pressed = 0, released = 0;
+    bool press_read = false, release_read = false;  // by the game
+  };
   XrVector3f ray(float x, float y) const;  // from the eyes, unit length
   XrFovf fov_locked() const;
   float pressed(Button button) const;

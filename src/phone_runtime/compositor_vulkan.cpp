@@ -91,7 +91,20 @@ class VulkanImages final : public Images {
     use(XR_SWAPCHAIN_USAGE_TRANSFER_SRC_BIT, VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     use(XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT, VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     use(XR_SWAPCHAIN_USAGE_INPUT_ATTACHMENT_BIT_KHR, VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT);
-    if (info.usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) create.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    // Unity views its sRGB images as UNORM without asking for it, as a Quest
+    // allows. Naming the two formats keeps the driver's compression.
+    std::array<VkFormat, 2> twins{VkFormat(info.format), VK_FORMAT_UNDEFINED};
+    if (info.format == VK_FORMAT_R8G8B8A8_SRGB) twins[1] = VK_FORMAT_R8G8B8A8_UNORM;
+    if (info.format == VK_FORMAT_B8G8R8A8_SRGB) twins[1] = VK_FORMAT_B8G8R8A8_UNORM;
+    VkImageFormatListCreateInfo formats{VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO};
+    formats.viewFormatCount = std::uint32_t(twins.size());
+    formats.pViewFormats = twins.data();
+    if (info.usageFlags & XR_SWAPCHAIN_USAGE_MUTABLE_FORMAT_BIT) {
+      create.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+    } else if (twins[1] != VK_FORMAT_UNDEFINED) {
+      create.flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;
+      create.pNext = &formats;
+    }
     create.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
     const auto count = info.createFlags & XR_SWAPCHAIN_CREATE_STATIC_IMAGE_BIT ? 1 : 3;
     for (int i = 0; i < count; ++i) {

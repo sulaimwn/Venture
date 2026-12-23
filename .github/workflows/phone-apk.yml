@@ -3,6 +3,11 @@ name: Phone APK
 
 on:
   workflow_dispatch:
+    inputs:
+      desktop:
+        description: Also build for Linux and run the tests
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -11,3 +16,6 @@ permissions:
 jobs:
   android:
     uses: ./.github/workflows/android.yml
+  linux:
+    if: inputs.desktop
+    uses: ./.github/workflows/linux.yml

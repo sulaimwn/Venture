@@ -78,7 +78,7 @@ final class PhoneControls extends View {
         new Control("y", "Y", PhoneRuntime.Y, 0, 24, "left", 206, 118),
         new Control("leftClick", "L3", PhoneRuntime.LEFT_STICK, 0, 18, "left", 206, 168),
         new Control("rightClick", "R3", PhoneRuntime.RIGHT_STICK, 1, 18, "right", 214, 140),
-        new Control("menu", "\u2261", PhoneRuntime.MENU, 0, 20, "left", 58, -36),
+        new Control("menu", "\u2261", PhoneRuntime.MENU, 0, 20, "middle", 92, -36),
         new Control("mode", "Look", MODE, 0, 24, "middle", -34, -36),
         new Control("options", "\u2699", OPTIONS, 0, 20, "middle", 34, -36),
     };
@@ -113,6 +113,7 @@ final class PhoneControls extends View {
         if (w <= 0 || h <= 0) return;
         // A narrow screen shrinks the whole pad rather than overlap its halves.
         float unit = dp * Math.min(1, Math.min(w / (640 * dp), h / (320 * dp))) * settings.scale;
+        unit = Math.min(unit, Math.min(w / 600, h / 285));  // however large the player wants them
         for (Control c : controls) {
             c.r = c.radius * unit;
             float[] moved = settings.place(c.name);

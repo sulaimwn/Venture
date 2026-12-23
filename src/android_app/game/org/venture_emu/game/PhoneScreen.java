@@ -51,6 +51,7 @@ final class PhoneScreen implements Application.ActivityLifecycleCallbacks, Surfa
     private FrameLayout root;
     private PhoneControls controls;
     private View menu;
+    private Surface picture;
     private long gyroTime, padTime;
     private float padX, padY;        // the gamepad's right stick, when it looks
 
@@ -125,10 +126,10 @@ final class PhoneScreen implements Application.ActivityLifecycleCallbacks, Surfa
                 return onPadMotion(event) || super.dispatchGenericMotionEvent(event);
             }
         };
-        SurfaceView picture = new SurfaceView(a);
-        picture.getHolder().addCallback(this);
+        SurfaceView view = new SurfaceView(a);
+        view.getHolder().addCallback(this);
         controls = new PhoneControls(a, settings, this);
-        root.addView(picture);
+        root.addView(view);
         root.addView(controls);
         WindowManager.LayoutParams params = new WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT, WindowManager.LayoutParams.MATCH_PARENT,
@@ -197,19 +198,24 @@ final class PhoneScreen implements Application.ActivityLifecycleCallbacks, Surfa
 
     @Override
     public void surfaceChanged(SurfaceHolder holder, int format, int width, int height) {
-        Surface surface = holder.getSurface();
-        if (Build.VERSION.SDK_INT >= 30) {
-            try {
-                surface.setFrameRate(settings.rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
-            } catch (RuntimeException ignored) {
-                // Only a hint.
-            }
+        picture = holder.getSurface();
+        requestRate();
+        PhoneRuntime.surface(picture, width, height);
+    }
+
+    // The display follows the game's frame rate where it can.
+    private void requestRate() {
+        if (picture == null || Build.VERSION.SDK_INT < 30) return;
+        try {
+            picture.setFrameRate(settings.rate, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT);
+        } catch (RuntimeException ignored) {
+            // Only a hint.
         }
-        PhoneRuntime.surface(surface, width, height);
     }
 
     @Override
     public void surfaceDestroyed(SurfaceHolder holder) {
+        picture = null;
         PhoneRuntime.surface(null, 0, 0);
     }
 
@@ -359,11 +365,19 @@ final class PhoneScreen implements Application.ActivityLifecycleCallbacks, Surfa
             @Override
             public void quit() {
                 Activity a = activity;
+                // A game may never leave its activity, or keep its threads after it: end it as
+                // swiping it away would. Not from this thread, which the game can hold up.
+                new Thread(() -> {
+                    android.os.SystemClock.sleep(1500);
+                    android.os.Process.killProcess(android.os.Process.myPid());
+                }, "venture-quit").start();
                 closeMenu();
                 if (a != null) a.finishAndRemoveTask();
-                // The game may keep its threads after its activity: end it as swiping it away would.
-                new android.os.Handler(android.os.Looper.getMainLooper())
-                        .postDelayed(() -> android.os.Process.killProcess(android.os.Process.myPid()), 700);
+            }
+
+            @Override
+            public void rateChanged() {
+                requestRate();
             }
         });
         root.addView(menu);

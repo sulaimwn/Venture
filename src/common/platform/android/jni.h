@@ -56,6 +56,9 @@ struct TouchConfig {
 };
 std::optional<TouchConfig> touch_config();
 
+// Whether the device is a phone, not a headset or a tablet (Device.phone); asked once.
+bool is_phone();
+
 // A local reference frame for the scope: every local made inside is freed.
 class LocalFrame {
 public:

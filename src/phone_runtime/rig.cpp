@@ -14,8 +14,8 @@ const XrQuaternionf kGripFromAim = about_x(60 * kPi / 180);
 constexpr XrVector3f kGripOffset{0, -0.01f, 0.05f};
 // How quickly a hand follows its finger, and velocities follow the hands.
 constexpr float kFollow = 0.035f, kReturn = 0.10f, kVelocity = 0.03f;
-// A tap: point, press, let go, then rest again (nanoseconds from its start).
-constexpr std::int64_t kTapPress = 100'000'000, kTapRelease = 230'000'000, kTapEnd = 380'000'000;
+// A tap points, presses, lets go, then rests, each at least this long (nanoseconds).
+constexpr std::int64_t kTapPoint = 100'000'000, kTapPress = 130'000'000, kTapRest = 150'000'000;
 constexpr float kTapReach = 0.35f, kWalkSpeed = 1.4f;
 
 float blend(float dt, float time) { return 1 - std::exp(-dt / time); }
@@ -66,6 +66,11 @@ void Rig::button(Source source, Button button, float value) {
 }
 void Rig::buttons_read() {
   std::lock_guard lock(mutex_);
+  if (!taps_.empty()) {
+    auto& tap = taps_.front();
+    if (tap.released) tap.release_read = true;
+    else if (tap.pressed) tap.press_read = true;
+  }
   for (std::size_t s = 0; s < buttons_.size(); ++s)
     for (std::size_t b = 0; b < buttons_[s].size(); ++b) {
       auto& press = presses_[s][b];
@@ -93,7 +98,7 @@ void Rig::release(int hand) {
 }
 void Rig::tap(float x, float y) {
   std::lock_guard lock(mutex_);
-  if (taps_.size() < 4) taps_.push_back({std::clamp(x, -1.f, 1.f), std::clamp(y, -1.f, 1.f), 0});
+  if (taps_.size() < 4) taps_.push_back({std::clamp(x, -1.f, 1.f), std::clamp(y, -1.f, 1.f)});
 }
 void Rig::recenter() {
   std::lock_guard lock(mutex_);
@@ -170,18 +175,19 @@ RigState Rig::advance(std::int64_t now) {
   const auto before = state_;
   state_.head = {multiply(about_y(yaw_), about_x(pitch_)), {feet_.x, height_, feet_.z}};
 
-  while (!taps_.empty() && taps_.front().start && now - taps_.front().start >= kTapEnd) taps_.pop_front();
+  if (hands_[1].held) taps_.clear();
+  while (!taps_.empty() && taps_.front().release_read && now - taps_.front().released >= kTapRest) taps_.pop_front();
   const bool tapping = !taps_.empty();
-  std::int64_t tap_time = 0;
   if (tapping) {
     auto& tap = taps_.front();
     if (!tap.start) tap.start = now;
-    tap_time = now - tap.start;
+    if (!tap.pressed && now - tap.start >= kTapPoint) tap.pressed = now;
+    else if (tap.pressed && !tap.released && tap.press_read && now - tap.pressed >= kTapPress) tap.released = now;
   }
 
   for (int i = 0; i < 2; ++i) {
     auto& h = hands_[i];
-    const bool taps = i == 1 && tapping && !h.held;
+    const bool taps = i == 1 && tapping;
     auto position = kRest[i];
     auto direction = normalized(XrVector3f{0, 0, -kFocus} - position);
     float follow = kReturn;
@@ -199,7 +205,7 @@ RigState Rig::advance(std::int64_t now) {
     s.aim = compose(state_.head, {facing(h.direction), h.position});
     s.grip = compose(s.aim, {kGripFromAim, kGripOffset});
     s.trigger = pressed(i ? Button::right_trigger : Button::left_trigger);
-    if (taps && tap_time >= kTapPress && tap_time < kTapRelease) s.trigger = 1;
+    if (taps && taps_.front().pressed && !taps_.front().released) s.trigger = 1;
     s.squeeze = pressed(i ? Button::right_grip : Button::left_grip);
     s.stick = sticks[i];
     s.primary = pressed(i ? Button::a : Button::x) > 0.5f;

@@ -13,6 +13,7 @@ struct LayerImage {
 struct LayerContext {
   XrFovf fov;  // the screen's
   bool bottom_up = false;
+  bool image_layout = false;  // the game enabled XR_FB_composition_layer_image_layout
   std::function<bool(XrSwapchain, LayerImage&)> image;
   // A space's pose in the stage; false when it has none.
   std::function<bool(XrSpace, XrPosef&)> space;

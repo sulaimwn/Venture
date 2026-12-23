@@ -1840,8 +1840,10 @@ void App::draw_game_page(const std::vector<download::Job>& jobs) {
   const float full = stable_full, avail = std::min(full, s(1360));
   const float pad = std::floor((full - avail) * 0.5f);
   if (pad > 0) ImGui::Indent(pad);
-  bool stacked = avail < s(900);
-  float card_w = stacked ? avail : std::clamp(avail * 0.38f, s(340), s(440));
+  // On a phone's low screen the art above the card would push Play out of sight.
+  const bool low = ImGui::GetWindowHeight() < s(480) && avail >= s(640);
+  bool stacked = avail < s(900) && !low;
+  float card_w = stacked ? avail : std::clamp(avail * (low ? 0.48f : 0.38f), s(low ? 300 : 340), s(440));
   float media_w = stacked ? avail : avail - card_w - s(24);
   float media_h = std::round(media_w * 9 / 16);
   ImVec2 mp = ImGui::GetCursorScreenPos();
@@ -1945,7 +1947,10 @@ void App::draw_game_page(const std::vector<download::Job>& jobs) {
         if (button((std::string(r.quitting ? tr("Quitting...") : tr("Quit game")) + "##play").c_str(), r.quitting ? 0 : icons::cancel,
                    Tone::secondary, cta, !r.quitting && armed))
           r.quitting = r.process.request_stop();
-      } else if (button((std::string(tr("Play")) + "##play").c_str(), icons::play, Tone::primary, cta)) {
+      } else if (const bool starting = !headset_step_.empty() && launch_pending_.contains(g.id);
+                 // i18n: the Play button while the game is prepared and installed; pressing it shows Android's prompt again.
+                 button((std::string(starting ? tr("Starting...") : tr("Play")) + "##play").c_str(), starting ? 0 : icons::play,
+                        starting ? Tone::secondary : Tone::primary, cta)) {
         action([&] { request_play(g); });
       }
       if (update) {
@@ -6109,7 +6114,7 @@ void App::draw_headset_check() {
     ImGui::PushStyleColor(ImGuiCol_Border, color::stroke);
     ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, s(10));
     ImGui::PushStyleVar(ImGuiStyleVar_ChildBorderSize, std::max(1.f, std::round(s(1))));
-    ImGui::BeginChild("headset-check-text", {g_dialog_w, s(360)},
+    ImGui::BeginChild("headset-check-text", {g_dialog_w, std::min(s(360), ImGui::GetMainViewport()->Size.y - s(180))},
                       ImGuiChildFlags_AlwaysUseWindowPadding | ImGuiChildFlags_Borders,
                       ImGuiWindowFlags_NoScrollWithMouse);
     smooth_scroll();

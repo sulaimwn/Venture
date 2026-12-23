@@ -20,6 +20,7 @@ add_executable(venture_tests
   dlc_test.cpp
   import_test.cpp
   native_host_test.cpp
+  phone_rig_test.cpp
   mods_test.cpp
   accounts_test.cpp
   launcher_accounts_test.cpp
@@ -58,6 +59,13 @@ add_executable(venture_tests
 )
 target_include_directories(venture_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime ${CMAKE_CURRENT_SOURCE_DIR}/runtime)
 target_link_libraries(venture_tests PRIVATE venture_common doctest::doctest miniz)
+if(TARGET venture_phone_rig)
+  target_link_libraries(venture_tests PRIVATE venture_phone_rig)
+else()
+  target_sources(venture_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/phone_runtime/rig.cpp
+    ${PROJECT_SOURCE_DIR}/src/phone_runtime/components.cpp)
+  target_link_libraries(venture_tests PRIVATE OpenXR::headers)
+endif()
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
   enable_language(ASM)
   target_sources(venture_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime/cpu/native_entry_a64.S

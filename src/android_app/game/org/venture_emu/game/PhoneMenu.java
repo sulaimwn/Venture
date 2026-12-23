@@ -23,6 +23,7 @@ final class PhoneMenu {
         void close();
         void editLayout();
         void quit();
+        void rateChanged();
     }
 
     private interface Get<T> {
@@ -94,10 +95,14 @@ final class PhoneMenu {
         toggle("Gamepad's right stick looks around", () -> settings.padLooks, v -> settings.padLooks = v);
         row(button("Move controls", v -> host.editLayout()), button("Reset all", v -> {
             settings.reset();
+            host.rateChanged();
             host.close();
         }));
         heading("Picture");
-        choice("Frame rate", new int[] {60, 72, 90, 120}, " Hz", () -> settings.rate, v -> settings.rate = v);
+        choice("Frame rate", new int[] {60, 72, 90, 120}, " Hz", () -> settings.rate, v -> {
+            settings.rate = v;
+            host.rateChanged();
+        });
         choice("Resolution (next start)", new int[] {540, 720, 900, 1080, 1440}, "p", () -> settings.lines,
                 v -> settings.lines = v);
         row(button("Quit game", v -> host.quit()));

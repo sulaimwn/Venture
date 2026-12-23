@@ -38,6 +38,10 @@ void play(const library::Install& install, const std::string& account, const std
           const Json& settings, std::function<Json(const Json&)> assets, std::stop_token stop,
           const std::function<void(std::string)>& status);
 
+// Shows Android's install prompt again while play() waits for its answer;
+// false when it does not.
+bool show_install_prompt();
+
 // The asset file requests (asset.*) of a game Venture installed, which its
 // Platform loader sends through the broker: answered by `handler` (the
 // launcher's download::asset_launcher_handler for the install Play started),

@@ -8,7 +8,7 @@
 
 namespace venture::phone {
 enum class Component {
-  trigger, squeeze, stick, stick_x, stick_y, stick_click, primary, secondary, menu, thumbrest,
+  trigger, squeeze, stick, stick_x, stick_y, stick_click, stick_touch, primary, secondary, menu, thumbrest,
   grip_pose, aim_pose, haptic,
   absent  // a real input the phone's controllers never press
 };

@@ -35,3 +35,12 @@ set_target_properties(venture_phone_runtime PROPERTIES CXX_VISIBILITY_PRESET hid
 target_link_options(venture_phone_runtime PRIVATE -Wl,--no-undefined
   -Wl,--version-script=${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
 set_property(TARGET venture_phone_runtime APPEND PROPERTY LINK_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/exports.map)
+
+# The tests of what a phone needs, as a program for the device itself:
+# adb push it to /data/local/tmp and run it there.
+set(phone_tests ${PROJECT_SOURCE_DIR}/tests)
+add_executable(venture_phone_tests EXCLUDE_FROM_ALL ${phone_tests}/test_main.cpp ${phone_tests}/phone_rig_test.cpp
+  ${phone_tests}/native_host_test.cpp ${phone_tests}/import_test.cpp ${phone_tests}/launcher_settings_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/launcher/headset_check.cpp)
+target_include_directories(venture_phone_tests PRIVATE ${PROJECT_SOURCE_DIR}/src/runtime)
+target_link_libraries(venture_phone_tests PRIVATE venture_phone_rig venture_common doctest::doctest miniz log)

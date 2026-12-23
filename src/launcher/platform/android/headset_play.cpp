@@ -438,6 +438,12 @@ HostFeatures host_features() { return device_app_features(); }
 namespace venture::launcher::headset {
 void use_runtime(const fs::path& file) { g_runtime_file = file; }
 
+bool show_install_prompt() {
+  JNIEnv* env = jni::env();
+  const bool shown = env->CallStaticBooleanMethod(jni::classes().installer, method(env, "showPrompt", "()Z"));
+  return jni::take_exception(env).empty() && shown;
+}
+
 void play(const library::Install& install, const std::string& account, const fs::path& data,
           const Json& settings, std::function<Json(const Json&)> assets, std::stop_token stop,
           const std::function<void(std::string)>& status) {
@@ -519,7 +525,7 @@ void play(const library::Install& install, const std::string& account, const fs:
 #endif
 
   if (!previous.current) {
-    status("Preparing the game for this headset\xE2\x80\xA6");
+    status("Preparing the game\xE2\x80\xA6");
     const auto profile = nh::profile(apk);
     const auto adapted = nh::plan(profile, host);
     if (!adapted.blockers.empty()) throw std::runtime_error(adapted.blockers.front());
@@ -586,6 +592,12 @@ void play(const library::Install& install, const std::string& account, const fs:
     status("Installing the game\xE2\x80\xA6 Confirm the install when Android asks.");
     {
       jni::LocalFrame frame(env);
+      // Closing Venture ends the wait for the player's answer.
+      const std::stop_callback cancel(stop, [] {
+        JNIEnv* env = jni::env();
+        env->CallStaticVoidMethod(jni::classes().installer, method(env, "cancelInstall", "()V"));
+        jni::take_exception(env);
+      });
       check(call("install", "(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;", java_path(env, signed_apk),
                  text(env, package)));
     }

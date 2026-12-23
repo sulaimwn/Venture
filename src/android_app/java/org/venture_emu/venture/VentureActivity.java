@@ -45,7 +45,16 @@ public class VentureActivity extends SDLActivity {
         scrollRate = rate;
     }
 
+    static volatile boolean resumed;
+
+    @Override public void onResume() {
+        super.onResume();
+        resumed = true;
+        Installer.onResumed();
+    }
+
     @Override public void onPause() {
+        resumed = false;
         setScrollRate(0);
         super.onPause();
     }
@@ -143,6 +152,8 @@ public class VentureActivity extends SDLActivity {
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         SignIn.deliverIntent(intent);
+        // Opening Venture again from its icon takes Android's install prompt away.
+        if (Intent.ACTION_MAIN.equals(intent.getAction())) Installer.showPrompt();
     }
 
     @Override

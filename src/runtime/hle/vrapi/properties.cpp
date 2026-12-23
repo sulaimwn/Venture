@@ -11,6 +11,8 @@
 #include <algorithm>
 #include <utility>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <set>
 
@@ -156,6 +158,12 @@ float vrapi_GetSystemPropertyFloat(const Java *, std::int32_t property) {
       const float y = std::max(std::abs(f.angleUp), std::abs(f.angleDown));
       const float half = gear_vr_era() ? std::max(x, y) : property == 7 ? x : y;
       return 2 * half * 57.2957795f;
+    }
+    // On a phone's screen its runtime says what the view will be (phone_runtime/jni.cpp).
+    if (const char* phone = std::getenv("VENTURE_PHONE_FOV")) {
+      int x = 0, y = 0;
+      if (std::sscanf(phone, "%d %d", &x, &y) == 2 && x > 0 && x < 180 && y > 0 && y < 180)
+        return float(gear_vr_era() ? std::max(x, y) : property == 7 ? x : y);
     }
     return 90.f;
   }

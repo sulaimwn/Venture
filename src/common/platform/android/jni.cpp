@@ -153,6 +153,16 @@ bool open_url(std::string_view url) {
   return take_exception(e).empty() && opened;
 }
 
+bool is_phone() {
+  static const bool phone = [] {
+    if (!ready() || !g_classes.device) return false;
+    JNIEnv* e = env();
+    const jmethodID id = e->GetStaticMethodID(g_classes.device, "phone", "()Z");
+    const bool out = id && e->CallStaticBooleanMethod(g_classes.device, id);
+    return take_exception(e).empty() && out;
+  }();
+  return phone;
+}
 std::optional<TouchConfig> touch_config() {
   if (!ready() || !g_classes.device) return std::nullopt;
   JNIEnv* e = env();

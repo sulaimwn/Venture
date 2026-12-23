@@ -3,6 +3,9 @@
 #include <stb_image_resize2.h>
 #include "launcher/exit_report.h"
 #include "launcher/app.h"
+#ifdef __ANDROID__
+#include "common/platform/android/jni.h"
+#endif
 #include "launcher/document_picker.h"
 #include "launcher/i18n/i18n.h"
 #include "common/library/import.h"
@@ -57,7 +60,9 @@ static float ui_scale(SDL_Window *window) {
   // scale, but never so large that the narrowest layout (900 x 620) overflows.
   int width = 0, height = 0;
   SDL_GetWindowSizeInPixels(window, &width, &height);
-  const float fit = width > 0 && height > 0 ? std::min(width / 900.f, height / 620.f) : 1.f;
+  // A phone's screen is low: its pages scroll instead of shrinking to fit.
+  const float lowest = android::is_phone() ? 440.f : 620.f;
+  const float fit = width > 0 && height > 0 ? std::min(width / 900.f, height / lowest) : 1.f;
   return std::max(1.f, std::min(SDL_GetWindowDisplayScale(window), fit));
 #else
   return std::max(1.f, SDL_GetWindowDisplayScale(window));

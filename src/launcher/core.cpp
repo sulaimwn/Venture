@@ -1928,10 +1928,12 @@ void Core::launch_game(std::string_view id, std::string_view requested,
 #ifdef __ANDROID__
   // On a headset a game runs as its own app, adapted and installed on the
   // device (headset_play.h), not through venture-runtime.
-  if (launch_pending_.contains(game_id))
+  if (launch_pending_.contains(game_id)) {
+    if (headset::show_install_prompt()) return;
     throw std::runtime_error(i18n::tr("This game is already starting."));
+  }
   launch_pending_.insert(game_id);
-  notice_ = i18n::tr("Preparing the game for this headset\xE2\x80\xA6");
+  headset_step_ = notice_ = i18n::tr("Preparing the game\xE2\x80\xA6");
   // The asset files the game downloads while it runs, as the PC runtime's pipe gets them.
   PipeChannel::Handler assets;
   if (!i->plan.local && !choice.account_key.empty()) {
@@ -1969,6 +1971,7 @@ void Core::launch_game(std::string_view id, std::string_view requested,
     }
     return [this, game_id, failure] {
       launch_pending_.erase(game_id);
+      headset_step_.clear();
       if (failure.empty())
         notice_.clear();
       else
@@ -2604,7 +2607,7 @@ void Core::tick() {
     // Steps first: a finished install's own notice (or error) comes after them.
     std::lock_guard lock(headset_status_mutex_);
     if (!headset_status_.empty())
-      notice_ = std::exchange(headset_status_, {});
+      headset_step_ = notice_ = std::exchange(headset_status_, {});
   }
   headset_worker_->drain();
   if ((steam_pending_ || steam_restart_) && !steam_busy_ && now_ms() - steam_poll_ > 2000) {

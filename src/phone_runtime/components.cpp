@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "phone_runtime/components.h"
 
+#include <cmath>
+
 namespace venture::phone {
 std::optional<Input> parse_input(std::string_view path) {
   Input out{};
@@ -36,6 +38,7 @@ std::optional<Input> parse_input(std::string_view path) {
     else if (part == "x") out.component = Component::stick_x;
     else if (part == "y") out.component = Component::stick_y;
     else if (part == "click" && name == "thumbstick") out.component = Component::stick_click;
+    else if (part == "touch") out.component = Component::stick_touch;
   } else if (name == "x" || name == "a") {
     if (press) out.component = Component::primary;
   } else if (name == "y" || name == "b") {
@@ -57,6 +60,7 @@ Value read(const HandState& hand, Component component) {
     case Component::stick_x: return {hand.stick.x, 0};
     case Component::stick_y: return {hand.stick.y, 0};
     case Component::stick_click: return on(hand.stick_click);
+    case Component::stick_touch: return on(hand.stick_click || std::hypot(hand.stick.x, hand.stick.y) > 0.01f);
     case Component::primary: return on(hand.primary);
     case Component::secondary: return on(hand.secondary);
     case Component::menu: return on(hand.menu);

@@ -100,6 +100,9 @@ TEST_CASE("Gear VR controls and the emulated headset are saved globally and per 
   settings.emulated = {"quest2", "touch"};
   settings.game_emulated["1234"] = {"questpro", ""};
   settings.game_emulated["5678"] = {"nope", "touch_pro"};
+  settings.emulated.screen = "headset";
+  settings.game_emulated["1234"].screen = "phone";
+  settings.game_emulated["5678"].screen = "wall";
   settings.save(profile.root);
   const auto loaded = library::Settings::load(profile.root);
   CHECK(loaded.gear_controls == settings.gear_controls);
@@ -107,9 +110,9 @@ TEST_CASE("Gear VR controls and the emulated headset are saved globally and per 
   CHECK(&loaded.gear_controls_for("1234") == &loaded.game_gear_controls.at("1234"));
   CHECK(&loaded.gear_controls_for("999") == &loaded.gear_controls);
   // A game's own choice wins field by field; an unknown name is dropped.
-  CHECK(loaded.emulated_for("1234") == library::Settings::Emulated{"questpro", "touch"});
-  CHECK(loaded.emulated_for("5678") == library::Settings::Emulated{"quest2", "touch_pro"});
-  CHECK(loaded.emulated_for("999") == library::Settings::Emulated{"quest2", "touch"});
+  CHECK(loaded.emulated_for("1234") == library::Settings::Emulated{"questpro", "touch", "", "phone"});
+  CHECK(loaded.emulated_for("5678") == library::Settings::Emulated{"quest2", "touch_pro", "", "headset"});
+  CHECK(loaded.emulated_for("999") == library::Settings::Emulated{"quest2", "touch", "", "headset"});
   std::map<std::string, std::string> env;
   for (const auto &[key, value] : library::launch_environment(loaded, "1234")) env[key] = value;
   CHECK(env["VENTURE_HEADSET"] == "questpro");

@@ -102,6 +102,33 @@ final class Installer {
         return GameKey.signs(Native.appContext.getPackageManager(), packageName);
     }
 
+    // Android's install prompt while an install waits for its answer.
+    private static volatile Intent prompt;
+    private static volatile boolean promptShown, cancelled;
+
+    /** Shows the waiting install's prompt again after it was lost; false when none waits. */
+    static boolean showPrompt() {
+        Intent waiting = prompt;
+        if (waiting == null) return false;
+        try {
+            Device.start(waiting);
+            promptShown = true;
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** Venture is in front: a prompt that came while it was not shows now. */
+    static void onResumed() {
+        if (prompt != null && !promptShown) showPrompt();
+    }
+
+    /** Ends the wait of an install under way. */
+    static void cancelInstall() {
+        cancelled = true;
+    }
+
     /**
      * Installs (or updates over, keeping its data) `apk` for `packageName`. The
      * system asks the user to confirm; this waits for the answer.
@@ -135,11 +162,10 @@ final class Installer {
                 if (code == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                     Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
                     if (confirm != null) {
-                        try {
-                            Device.start(confirm);
-                            return;
-                        } catch (Exception ignored) {
-                        }
+                        // Android drops an activity started while Venture is away, without a word.
+                        promptShown = false;
+                        prompt = confirm;
+                        if (!VentureActivity.resumed || showPrompt()) return;
                     }
                 }
                 status[0] = code;
@@ -163,8 +189,14 @@ final class Installer {
             PendingIntent pending = PendingIntent.getBroadcast(context, id, intent, flags);
             // Updating Venture itself: it opens again once the new version is in place (Updated).
             if (packageName.equals(context.getPackageName())) Updated.restartAfterInstall(context);
+            cancelled = false;
             session.commit(pending.getIntentSender());
-            if (!done.await(CONFIRM_MINUTES, TimeUnit.MINUTES)) return "The install was not confirmed.";
+            long end = System.nanoTime() + TimeUnit.MINUTES.toNanos(CONFIRM_MINUTES);
+            while (!done.await(500, TimeUnit.MILLISECONDS)) {
+                if (!cancelled && System.nanoTime() < end) continue;
+                installer.abandonSession(id);
+                return cancelled ? "Cancelled." : "The install was not confirmed.";
+            }
         } catch (Exception e) {
             try {
                 installer.abandonSession(id);
@@ -172,6 +204,7 @@ final class Installer {
             }
             return "The install failed: " + e.getMessage();
         } finally {
+            prompt = null;
             context.unregisterReceiver(receiver);
             if (status[0] != PackageInstaller.STATUS_SUCCESS)
                 context.getSharedPreferences(Updated.PREFS, Context.MODE_PRIVATE).edit().remove(Updated.RESTART).commit();
@@ -180,7 +213,12 @@ final class Installer {
             case PackageInstaller.STATUS_SUCCESS:
                 return null;
             case PackageInstaller.STATUS_FAILURE_ABORTED:
-                return "The install was cancelled.";
+                // A refusal by the device's app check also comes as an abort.
+                if (message[0] != null && message[0].contains("VERIFICATION"))
+                    return "Android's app check (such as Google Play Protect) did not allow this install: " + message[0];
+                return "The install was cancelled. Press Play to try again.";
+            case PackageInstaller.STATUS_FAILURE_BLOCKED:
+                return "This device blocked the install" + (message[0] != null ? ": " + message[0] : ".");
             case PackageInstaller.STATUS_FAILURE_CONFLICT:
                 // Another copy of the game, signed by someone else, is installed:
                 // only uninstalling it (and its saves) makes room.

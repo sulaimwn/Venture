@@ -558,6 +558,7 @@ API end_frame(XrSession handle, const XrFrameEndInfo* info) {
   LayerContext context;
   context.fov = rig().fov();
   context.bottom_up = session->compositor->bottom_up();
+  context.image_layout = session->instance->extensions.contains("XR_FB_composition_layer_image_layout");
   context.image = [](XrSwapchain chain, LayerImage& out) {
     const auto swapchain = get<Swapchain>(chain);
     if (!swapchain || !swapchain->any_released) return false;
