@@ -5,6 +5,7 @@
 #include <utility>
 #include "core/address_space.h"
 #include "core/alloc_failure.h"
+#include "core/linker.h"
 #include "core/hle_runtime.h"
 #include "core/wait.h"
 #include "core/profile.h"
@@ -56,7 +57,13 @@ class A32Backend final : public CpuBackend {
  public:
   explicit A32Backend(A32BackendConfig config)
       : cpus(config.monitor_slots), monitor(config.monitor_slots), query(config.memory_query),
-        use_global_monitor(config.use_global_monitor), enable_fastmem(config.enable_fastmem) {}
+        use_global_monitor(config.use_global_monitor), enable_fastmem(config.enable_fastmem) {
+    // As on A64: a store-exclusive after another CPU's successful one fails
+    // although the value was restored. 32-bit lock-free code (Unity's queues)
+    // has no counter against that beside its pointers: it relies on LDREX.
+    if (const auto* g = environment::getenv("VENTURE_JIT_EXCLUSIVE_GENERATIONS"); !g || std::string_view(g) != "0")
+      monitor.EnableGenerations(/*held=*/true);
+  }
   // Linux arch/arm/include/uapi/asm/hwcap.h: ARMv7, Thumb2, VFPv3 D32,
   // NEON, TLS, and integer division. No ARMv8 crypto/FP16 promises.
   // Linux arm64 COMPAT_HWCAP: HALF, THUMB, FASTMULT, VFP, EDSP, NEON,
@@ -131,7 +138,8 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
     // Exact inline FRECPE (default); 1 restores the per-element reference call for comparisons.
     if (const auto* recip = environment::getenv("VENTURE_JIT_RECIP_ESTIMATE_CALL"); recip && std::string_view(recip) == "1")
       config.optimizations &= ~Dynarmic::OptimizationFlag::InlineRecipEstimate;
-    // Match main's value-based exclusive stores (no cross-CPU ABA tracking).
+    // Value-compared exclusive stores without the global lock, guarded by the
+    // reservation generations above.
     if (!backend.use_global_monitor) {
       config.unsafe_optimizations = true;
       config.optimizations |= Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;
@@ -339,6 +347,18 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
   }
   bool PreCodeReadHook(bool thumb, VAddr p, Dynarmic::A32::IREmitter& ir) override {
     const auto start = Dynarmic::A32::LocationDescriptor{ir.block.Location()}.PC();
+    if (p == start) [[unlikely]] {
+      // Diagnostics: VENTURE_TRACE_A32_CODE=<soname> logs each block of that
+      // library as it is first translated, which shows how far its code ran.
+      static const char* traced = environment::getenv("VENTURE_TRACE_A32_CODE");
+      if (traced)
+        if (const auto* library = Linker::get().library_at(p); library && library->soname() == traced)
+{
+          // Compiled on demand, so the registers are those the block starts with.
+          const auto& r = jit_->Regs();
+          log::info("a32-code", "{}+{:#x} r0-r4 {:x} {:x} {:x} {:x} {:x}", traced, p - library->load_bias, r[0], r[1], r[2], r[3], r[4]);
+        }
+    }
     if (p != start && is_coprocessor(thumb, p)) {
       ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{ir.current_location}});
       return false;

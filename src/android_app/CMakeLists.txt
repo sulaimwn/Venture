@@ -120,6 +120,8 @@ list(APPEND venture_a32_assets
   --asset licenses/gnu-runtime/COPYING3=${venture_legacy_notices}/COPYING3
   --asset game/lib/armeabi-v7a/platform_alias.so=${venture_a32_dir}/bin/libventure_platform_alias.so)
 
+# The ARM32 translator's Java side, for the games that need it.
+file(GLOB_RECURSE venture_translator_java CONFIGURE_DEPENDS ${PROJECT_SOURCE_DIR}/src/android_translator/java/*.java)
 set(venture_apk ${CMAKE_BINARY_DIR}/apk/venture-${PROJECT_VERSION}-android-arm64.apk)
 add_custom_command(OUTPUT ${venture_apk}
   COMMAND Python3::Interpreter ${PROJECT_SOURCE_DIR}/tools/android/build_apk.py
@@ -136,6 +138,9 @@ add_custom_command(OUTPUT ${venture_apk}
     --asset-dex game/classes.dex=${CMAKE_CURRENT_SOURCE_DIR}/game,${CMAKE_CURRENT_SOURCE_DIR}/shared
     ${venture_game_meta_sourcepath}
     ${venture_game_meta_dex} ${venture_audit_assets}
+    --asset-dex game/translator.dex=${PROJECT_SOURCE_DIR}/src/android_translator/java
+    --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_a32>=$<TARGET_FILE:venture_a32>
+    --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_a32_stub>=$<TARGET_FILE:venture_a32_stub>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_platform_loader>=$<TARGET_FILE:venture_platform_loader>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrapi>=$<TARGET_FILE:venture_vrapi>
     --asset game/lib/arm64-v8a/$<TARGET_FILE_NAME:venture_vrintegration>=$<TARGET_FILE:venture_vrintegration>
@@ -156,7 +161,7 @@ add_custom_command(OUTPUT ${venture_apk}
     --work ${CMAKE_CURRENT_BINARY_DIR}/apk-work
     --out ${venture_apk}
   DEPENDS venture venture_quest_layer venture_platform_loader venture_vrapi venture_vrintegration venture_openxr_loader
-    venture_gles venture_phone_runtime
+    venture_gles venture_phone_runtime venture_a32 venture_a32_stub ${venture_translator_java}
     ${venture_audit_target} ${venture_audit_java}
     venture_platform_alias venture_game_libraries_a32 ${venture_a32_outputs} ${CMAKE_CURRENT_SOURCE_DIR}/AndroidManifest.xml
     ${venture_app_java} ${venture_app_res} ${venture_sdl_java_files} ${venture_game_java} ${venture_game_meta_java}

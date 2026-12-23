@@ -23,6 +23,9 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 namespace venture::hot_spots {
 namespace {
@@ -42,6 +45,13 @@ constexpr std::size_t kRecent = 1024;   // a thread's last ten seconds of sample
 
 const bool on = [] {
   if (profile::enabled) return false;  // VENTURE_PROFILE samples these threads itself
+#ifdef __ANDROID__
+  // Off unless asked for: nobody reads these lines on a phone, and a device
+  // that translates ARM code itself deadlocks when a sample's signal arrives
+  // while it flushes that code (libndk_translation's FlushGuestCodeCache).
+  char asked[PROP_VALUE_MAX] = {};
+  return __system_property_get("debug.venture.hot_spots", asked) > 0 && asked[0] == '1';
+#endif
   const auto* e = environment::getenv("VENTURE_HOT_SPOTS");
   return !(e && std::string_view(e) == "0");
 }();
@@ -219,6 +229,12 @@ void run() {
     std::this_thread::sleep_until(next);
     const auto now = clock::now();
     if (now - next > std::chrono::milliseconds(100)) next = now;  // fell behind: no burst
+    // Before anything static is read, the list of threads included.
+    std::unique_lock quiet(sampling);
+    if (stopping.load(relaxed)) {
+      quiet.release();  // left locked: the process is ending
+      return;
+    }
     if (now >= choose) {
       // The busiest guest threads of the last second.
       choose = now + std::chrono::seconds(1);
@@ -238,11 +254,6 @@ void run() {
       std::ranges::sort(busy, std::greater{}, &decltype(busy)::value_type::first);
       targets.clear();
       for (std::size_t i = 0; i < busy.size() && i < kTargets; ++i) targets.push_back(busy[i].second);
-    }
-    std::unique_lock quiet(sampling);
-    if (stopping.load(relaxed)) {
-      quiet.release();  // left locked: the process is ending
-      return;
     }
     for (const auto& t : targets) {
       std::lock_guard pin(t->lifetime);

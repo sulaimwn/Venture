@@ -36,6 +36,10 @@ option(VENTURE_BUILD_ANGLE_SMOKE "Build the native ANGLE Vulkan callback/render 
 # Android only: just the libraries installed games get (src/android_game), for
 # the APK's 32-bit (armeabi-v7a) sub-build.
 option(VENTURE_ANDROID_GAME_LIBRARIES "Build only the Android game libraries" OFF)
+# Android only: the ARM32 translator for games without 64-bit code on CPUs
+# without AArch32 (src/android_translator): the guest runtime's core, libc and
+# JIT, without the desktop's graphics, audio, Java framework and executable.
+option(VENTURE_ANDROID_TRANSLATOR "Build the ARM32 translator for Android" OFF)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -98,7 +102,7 @@ add_subdirectory(src/common)
 if(VENTURE_BUILD_RUNTIME OR VENTURE_BUILD_TESTS OR VENTURE_BUILD_LAUNCHER OR VENTURE_ANDROID_GAME_LIBRARIES)
   add_subdirectory(src/runtime/hle/ovrplatform)
 endif()
-if(VENTURE_BUILD_RUNTIME)
+if(VENTURE_BUILD_RUNTIME OR VENTURE_ANDROID_TRANSLATOR)
   add_subdirectory(src/runtime)
 endif()
 if(VENTURE_BUILD_LAUNCHER)

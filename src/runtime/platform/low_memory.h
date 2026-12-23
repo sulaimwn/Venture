@@ -7,6 +7,13 @@ struct LowRange {
   GuestAddr start;
   std::uint64_t size;
 };
+#ifndef _WIN32
+// For a process whose low memory is not ours alone (an Android app: ART keeps
+// its heap there): writable host pages below 4 GiB are left where they are, and
+// only `wanted` bytes of the free ranges are taken, from the top down, so the
+// host can still allocate low memory. Call before anything reserves.
+void share_low_memory(std::uint64_t wanted) noexcept;
+#endif
 // Process entry, before C++ constructors on Windows. Does not select a guest ISA.
 // Failure is retained and reported if the process later selects A32.
 void pre_reserve_low_memory() noexcept;
@@ -22,7 +29,7 @@ bool a32_identity_fastmem_safe() noexcept;
 // reservations to the host. Foreign mappings, including the guard, are retained.
 void release_pre_reserved_low_memory();
 // Startup only, before host libraries/worker threads. Rejects writable host pages
-// below 4 GiB and reserves every hole. Reuses the early reservation if present.
+// below 4 GiB and reserves every hole (but see share_low_memory). Reuses the early reservation if present.
 // Throws on failure; reservations are process lifetime and never released.
 std::vector<LowRange> reserve_low_memory();
 // Serialized by the A32 address-space lock. The caller owns these placeholders.

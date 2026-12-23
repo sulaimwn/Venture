@@ -57,7 +57,9 @@ The Android APK also runs on an ordinary 64-bit phone, without a headset. Import
 - **⚙** (or Back) opens the menu: turning by moving the phone, field of view, height, reach, frame rate, resolution, moving the controls, and quitting.
 - A gamepad works too. Its right stick looks around.
 
-Expect limits. Games made for tracked hands are awkward by touch, games that need hand tracking, passthrough or 32-bit code do not run, and heavy ones may be slow: lower the resolution in the menu. Google Play Protect may warn about a game built for an older Android; whether to install it is your decision.
+Expect limits. Games made for tracked hands are awkward by touch, games that need hand tracking or passthrough do not run, and heavy ones may be slow: lower the resolution in the menu. Google Play Protect may warn about a game built for an older Android; whether to install it is your decision.
+
+Games with only 32-bit code (many from before 2021) run through a translator on phones whose CPU has no 32-bit mode. This is new: such games must use VrApi and OpenGL ES, their first minutes stutter while code is translated, and a game that needs Meta's platform library is refused.
 
 ### Mixed reality (passthrough)
 

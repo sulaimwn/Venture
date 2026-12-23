@@ -27,6 +27,10 @@ void select32();
 void select64();
 // The A64 arena [first, second), or {0, 0} before select64 or when it fell back.
 std::pair<GuestAddr, GuestAddr> arena64();
+// The A32 arena's size, 1 GiB unless set before the first allocation; a power
+// of two of at least 64 MiB. When no free range holds it, half is tried, down
+// to 256 MiB.
+void set_arena_size(std::uint64_t bytes);
 // Exclusive mimalloc arena; allocations fail with nullptr on exhaustion and
 // never fall back to host memory. Allocation is thread-local, free is cross-thread.
 void* allocate(std::uint64_t bytes, std::uint64_t alignment = 16, bool zero = false);

@@ -2,6 +2,8 @@
 #include "java/internal.h"
 #include "core/guest_storage.h"
 #include "core/address_space.h"
+#include "core/low_address_space.h"
+#include "core/process.h"
 #include <map>
 #include <limits>
 
@@ -385,6 +387,9 @@ bool special(JNIEnv* env, hle::CallContext& c) {
   if (name == "GetDirectBufferAddress") {
     auto obj = object(c.x(1));
     auto* ptr = env->GetDirectBufferAddress(obj);
+    // ART's own direct buffers are arrays on its heap below 4 GiB, which it never moves.
+    if (ptr && process_config().on_device())
+      low32::admit_host_range(h2g(ptr), static_cast<std::uint64_t>(std::max<jlong>(1, env->GetDirectBufferCapacity(obj))));
     if (ptr && (h2g(ptr) > UINT32_MAX ||
                 !AddressSpace::get().is_guest_accessible(
                     h2g(ptr), std::max<jlong>(1, env->GetDirectBufferCapacity(obj)), true))) {

@@ -335,6 +335,18 @@ void bind_direct_buffers(JNIEnv* env) {
   if (env->ExceptionCheck()) env->ExceptionClear();
   env->DeleteLocalRef(cls);
 }
+bool bind_method_hooks(JNIEnv* env) {
+  auto hooks = env->FindClass("com/venture/runtime/MethodHooks");
+  if (!hooks) return false;
+  JNINativeMethod hook_native{const_cast<char*>("invoke0"),
+      const_cast<char*>("(Ljava/lang/reflect/Method;Ljava/lang/Object;Ljava/lang/String;)Z"),
+      reinterpret_cast<void*>(&loader_load_hook)};
+  if (env->RegisterNatives(hooks, &hook_native, 1) != JNI_OK) { env->DeleteLocalRef(hooks); return false; }
+  auto enabled = env->GetStaticFieldID(hooks, "enabled", "Z");
+  if (enabled) env->SetStaticBooleanField(hooks, enabled, JNI_TRUE);
+  env->DeleteLocalRef(hooks);
+  return !env->ExceptionCheck();
+}
 void init_bridge(JNIEnv* env) {
   auto strings = env->FindClass("java/lang/String");
   if (!strings) return;
@@ -353,17 +365,11 @@ void init_bridge(JNIEnv* env) {
        reinterpret_cast<void*>(&loader_bind)},
       {const_cast<char*>("exit0"), const_cast<char*>("(I)V"), reinterpret_cast<void*>(&loader_exit)}};
   if (env->RegisterNatives(loader_class, native, 3) != JNI_OK) return;
-  bind_direct_buffers(env);
-  auto hooks = env->FindClass("com/venture/runtime/MethodHooks");
-  if (!hooks) return;
-  JNINativeMethod hook_native{const_cast<char*>("invoke0"),
-      const_cast<char*>("(Ljava/lang/reflect/Method;Ljava/lang/Object;Ljava/lang/String;)Z"),
-      reinterpret_cast<void*>(&loader_load_hook)};
-  if (env->RegisterNatives(hooks, &hook_native, 1) != JNI_OK) { env->DeleteLocalRef(hooks); return; }
-  auto enabled = env->GetStaticFieldID(hooks, "enabled", "Z");
-  if (enabled) env->SetStaticBooleanField(hooks, enabled, JNI_TRUE);
-  env->DeleteLocalRef(hooks);
-  if (env->ExceptionCheck()) return;
+  // ART has its own low direct buffers, and no Java method hooks.
+  if (!process_config().on_device()) {
+    bind_direct_buffers(env);
+    if (!bind_method_hooks(env)) return;
+  }
   descriptor_method = env->GetStaticMethodID(loader_class, "descriptor",
                                              "(Ljava/lang/reflect/Executable;)Ljava/lang/String;");
   if (!descriptor_method) return;

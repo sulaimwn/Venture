@@ -726,4 +726,14 @@ std::int32_t vrapi_PollEvent(Event *event) {
   return success;
 }
 } // namespace guest
+bool still_open(const abi::Mobile *mobile) {
+  std::lock_guard lock(state().mutex);
+  return state().mobile == mobile;
+}
+bool still_open(const abi::TextureSwapChain *chain) {
+  std::lock_guard lock(state().mutex);
+  return state().rings.contains(const_cast<abi::TextureSwapChain *>(chain));
+}
+void host_java(abi::Java &) {}
+void host_mode(abi::Mode &) {}
 } // namespace venture::hle::vrapi

@@ -31,10 +31,9 @@ std::mutex reservation_mutex;
 bool reservation_attempted = false;
 std::vector<LowRange> reservations;
 std::exception_ptr reservation_error;
-void reserve_arena() {
-  // PIE is required: both text and brk must live outside guest address space.
-  if (reinterpret_cast<std::uintptr_t>(&reserve_low_memory) < limit || h2g(sbrk(0)) < limit)
-    throw std::runtime_error("A32 low arena requires a PIE image and brk above 4 GiB");
+std::uint64_t shared_wanted = 0;  // 0: the low 4 GiB are ours alone
+// Free ranges below 4 GiB, in address order.
+std::vector<LowRange> low_holes() {
   std::ifstream maps("/proc/self/maps");
   if (!maps) throw std::runtime_error("A32 low arena: cannot enumerate /proc/self/maps");
   std::vector<LowRange> holes;
@@ -46,7 +45,7 @@ void reserve_arena() {
     if (std::sscanf(line.c_str(), "%llx-%llx %4s", &begin, &end, perms) != 3)
       throw std::runtime_error("A32 low arena: invalid /proc/self/maps");
     if (begin >= limit) break;
-    if (perms[1] == 'w') {
+    if (perms[1] == 'w' && !shared_wanted) {
       log::error("memory", "A32 admission refused: host-writable [{:#x}, {:#x})", begin, end);
       throw std::runtime_error("A32 low arena: host-owned writable pages below 4 GiB");
     }
@@ -54,6 +53,40 @@ void reserve_arena() {
     cursor = std::max(cursor, std::min(limit, static_cast<GuestAddr>(end)));
   }
   if (cursor < limit) holes.push_back({cursor, limit - cursor});
+  return holes;
+}
+// Beside a host that maps low memory too, from any thread and at any time: a
+// range lost between reading the maps and taking it is looked for again.
+void reserve_shared_arena() {
+  constexpr std::uint64_t crumb = 1 << 20;
+  std::uint64_t taken = 0;
+  for (int attempt = 0; attempt < 8 && taken < shared_wanted; ++attempt) {
+    bool lost = false;
+    auto holes = low_holes();
+    for (auto r = holes.rbegin(); r != holes.rend() && taken < shared_wanted; ++r) {
+      // The last pages matter whatever their size: fastmem relies on them.
+      if (r->size < crumb && r->start + r->size != limit) continue;
+      const auto size = std::min(r->size, align_up(shared_wanted - taken, 65536));
+      const auto start = r->start + r->size - size;
+      if (exact_none(start, size, MAP_FIXED_NOREPLACE) == MAP_FAILED) {
+        lost = true;
+        continue;
+      }
+      reservations.push_back({start, size});
+      taken += size;
+    }
+    if (!lost) break;
+  }
+  if (taken < shared_wanted)
+    log::warn("memory", "A32 arena: {} MiB of the {} MiB wanted were free", taken >> 20, shared_wanted >> 20);
+  if (!taken) throw std::runtime_error("A32 low arena: no free memory below 4 GiB");
+}
+void reserve_arena() {
+  // PIE is required: both text and brk must live outside guest address space.
+  if (reinterpret_cast<std::uintptr_t>(&reserve_low_memory) < limit || h2g(sbrk(0)) < limit)
+    throw std::runtime_error("A32 low arena requires a PIE image and brk above 4 GiB");
+  if (shared_wanted) return reserve_shared_arena();
+  const auto holes = low_holes();
   // Old kernels may ignore NOREPLACE. Always check the actual result.
   reservations.reserve(holes.size());
   for (auto r : holes) {
@@ -63,6 +96,10 @@ void reserve_arena() {
   }
 }
 }  // namespace
+void share_low_memory(std::uint64_t wanted) noexcept {
+  std::lock_guard lock(reservation_mutex);
+  shared_wanted = wanted;
+}
 bool reserve_low_memory_guard() noexcept {
   std::lock_guard lock(guard_mutex);
   if (!guard_attempted) {

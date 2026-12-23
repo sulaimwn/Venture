@@ -48,8 +48,9 @@ bool ExclusiveMonitor::CheckAndClear(std::size_t processor_id, VAddr address) {
 
 // Venture: value-compared fastmem exclusives read these (the x64 backend's and
 // this backend's inline exclusives); the monitor callbacks never consult them.
-void ExclusiveMonitor::EnableGenerations() {
+void ExclusiveMonitor::EnableGenerations(bool held) {
     generations.resize(GENERATION_BUCKETS);
+    generations_held = held;
 }
 
 void ExclusiveMonitor::Clear() {

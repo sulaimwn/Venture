@@ -471,6 +471,10 @@ void AxxEmitX64::EmitExclusiveReadMemoryInline(AxxEmitContext& ctx, IR::Inst* in
         // Record the granule's generation before loading its value.
         EmitExclusiveGenerationBucket(code, generations, vaddr, tmp, tmp2);
         code.mov(tmp, qword[tmp]);
+        if (ExclusiveMonitorHoldsGenerations(conf.global_monitor)) {
+            // Odd: a store is under way. Record the generation it ends, so this pair fails.
+            code.and_(tmp, -2);
+        }
         code.mov(tmp2, std::bit_cast<u64>(GetExclusiveMonitorGenerationSlot(conf.global_monitor, conf.processor_id)));
         code.mov(qword[tmp2], tmp);
     }
@@ -632,13 +636,24 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
         }
     }
 
-    if (const auto generations = GetExclusiveMonitorGenerationBase(conf.global_monitor); generations && !ExclusivePairIsLocal(ctx.block, inst)) {
+    const auto generations = GetExclusiveMonitorGenerationBase(conf.global_monitor);
+    const bool held = bitsize != 128 && generations && ExclusiveMonitorHoldsGenerations(conf.global_monitor);
+    // Ends the hold, on every path past the claim. Keeps the status.
+    const auto release = [=, this] {
+        if constexpr (bitsize != 128) {
+            if (held) {
+                EmitExclusiveGenerationBucket(code, generations, vaddr, rax, tmp);
+                code.add(qword[rax], 1);
+            }
+        }
+    };
+    if (generations && (held || !ExclusivePairIsLocal(ctx.block, inst))) {
         // Claim the granule: advance its generation from the value the load
         // recorded, or fail because another exclusive store succeeded since.
         EmitExclusiveGenerationBucket(code, generations, vaddr, tmp2, tmp);
         code.mov(tmp, std::bit_cast<u64>(GetExclusiveMonitorGenerationSlot(conf.global_monitor, conf.processor_id)));
         code.mov(rax, qword[tmp]);
-        code.lea(tmp, ptr[rax + 2]);
+        code.lea(tmp, ptr[rax + (held ? 1 : 2)]);
         code.lock();
         code.cmpxchg(qword[tmp2], tmp);
         if (status_in_tmp2) {
@@ -713,6 +728,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
         }
 
         code.setnz(status.cvt8());
+        release();
         ctx.deferred_emits.emplace_back([=, this] {
             code.L(*abort);
             code.call(wrapped_fn);
@@ -729,6 +745,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
             code.xor_(status.cvt32(), status.cvt32()); //dep-break
             code.test(code.al, code.al);
             code.setz(status.cvt8());
+            release();
             code.jmp(*end, code.T_NEAR);
         });
     } else {
@@ -736,6 +753,7 @@ void AxxEmitX64::EmitExclusiveWriteMemoryInline(AxxEmitContext& ctx, IR::Inst* i
         code.xor_(status.cvt32(), status.cvt32()); //dep-break
         code.test(code.al, code.al);
         code.setz(status.cvt8());
+        release();
     }
 
     code.L(*end);

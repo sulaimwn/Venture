@@ -120,7 +120,7 @@ void complete_launch_markers(HostProfile& host, std::string_view manufacturer,
 
 enum class Execution {
   native,          // the game's own slice runs on the device's CPU
-  translated_a32,  // an ARM32-only game on an AArch64-only CPU: Venture's A32 translator
+  translated_a32,  // an ARM32-only game on an AArch64-only CPU: Venture's A32 translator (src/android_translator)
   unsupported,
 };
 // A game library Venture's build stands in for on this host.
@@ -140,6 +140,12 @@ struct Replacement {
 struct Plan {
   Execution execution = Execution::unsupported;
   std::string abi;  // the slice installed; empty for a game without native code
+  // translated_a32: the game's own slice, which stays in the APK for the
+  // translator. The slice installed (abi) holds the device's code: Venture's
+  // libraries, and for each of the game's others a stand-in of its name.
+  std::string guest_abi;
+  std::vector<std::string> stand_ins;
+  const std::string& game_abi() const { return guest_abi.empty() ? abi : guest_abi; }
   std::vector<Replacement> replace;
   // Opt older APKs into the host's minimum target and its stricter
   // permission model. Never lower the game's target or change minSdk.

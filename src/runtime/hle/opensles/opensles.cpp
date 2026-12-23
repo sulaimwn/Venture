@@ -516,6 +516,10 @@ Result create_audio(GuestAddr self, GuestAddr* out, const abi::Data* source,
     }
     result = parse_queue(capture ? sink : source, c, &o->queue_limit);
     if (result) return result;
+    // A device can take its sound in larger pieces than the queue's 20 ms (the
+    // Android emulator, some Bluetooth routes): hold two of them.
+    c.burst_frames = audio::Backend::get().frames_per_burst(c.direction, c.rate);
+    if (c.burst_frames > c.capacity) c.capacity = std::min(c.burst_frames * 2, 65536);
     std::int32_t status;
     o->stream = audio::Stream::create(c, &status);
     if (!o->stream) {

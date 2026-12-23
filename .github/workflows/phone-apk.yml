@@ -19,3 +19,7 @@ jobs:
   linux:
     if: inputs.desktop
     uses: ./.github/workflows/linux.yml
+  linux-arm64:
+    # Runs the 32-bit translator's tests on a real ARM CPU.
+    if: inputs.desktop
+    uses: ./.github/workflows/linux-arm64.yml

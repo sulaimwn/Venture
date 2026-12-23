@@ -130,7 +130,8 @@ void register_libraries() {
     };
     if (is32) a32::register_adapter(lib->soname(), "vrapi_GetVersionString", version_string);
     manual("vrapi_GetVersionString", version_string);
-    if (is32) for (auto name : {"vrapi_CreateSystemVulkan", "vrapi_GetTextureSwapChainBufferVulkan"}) {
+    if (is32) for (auto name : {"vrapi_CreateSystemVulkan", "vrapi_GetTextureSwapChainBufferVulkan",
+                                "vrapi_GetTextureSwapChainBufferFoveationVulkan", "vrapi_CreateAndroidSurfaceSwapChain3"}) {
       a32::register_adapter(lib->soname(), name, unavailable_entry);
       manual(name, unavailable_entry);
     }

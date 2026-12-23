@@ -34,10 +34,17 @@ struct ProcessConfig {
   std::filesystem::path cache_dir;     // per-game cache root (extracted libs, translated code)
   std::filesystem::path native_lib_dir;  // extracted lib/<abi>/ directory
 
+  // On an Android device the guest sees the device's own paths, as the system
+  // gave them to the app. Only its native library folder is another one: the
+  // system's (this, ApplicationInfo.nativeLibraryDir) holds the libraries of
+  // the device's CPU, native_lib_dir the guest's. Empty on a PC.
+  std::string device_lib_dir;
+  bool on_device() const { return !device_lib_dir.empty(); }
+
   // Guest-visible paths (Android conventions).
-  std::string guest_apk_path() const { return "/data/app/" + package + "/base.apk"; }
+  std::string guest_apk_path() const { return on_device() ? apk.string() : "/data/app/" + package + "/base.apk"; }
   std::string guest_data_dir() const { return "/data/user/0/" + package; }
-  std::string guest_native_lib_dir() const { return "/data/app/" + package + native_lib_suffix; }
+  std::string guest_native_lib_dir() const { return on_device() ? device_lib_dir : "/data/app/" + package + native_lib_suffix; }
   std::string guest_system_lib_dir() const { return system_lib_path; }
   std::string guest_obb_dir() const { return "/storage/emulated/0/Android/obb/" + package; }
   std::string guest_external_files_dir() const { return "/storage/emulated/0/Android/data/" + package + "/files"; }

@@ -3,6 +3,10 @@ set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
 set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+if(ANDROID)
+  # Part of a library an app loads: initial-exec TLS is for what starts with the process.
+  set(MI_LOCAL_DYNAMIC_TLS ON CACHE BOOL "" FORCE)
+endif()
 FetchContent_Declare(mimalloc
   URL https://github.com/microsoft/mimalloc/archive/fbd8b99c2b828428947d70fdc046bb55609be93e.tar.gz # v2.2.4
   URL_HASH SHA256=083ea3a867ce85d0f552b2333f3629c10f86e29edfdaa944c35e3e0051375b99
@@ -15,6 +19,10 @@ FetchContent_MakeAvailable(mimalloc)
 target_compile_definitions(mimalloc-static PRIVATE MI_SEGMENT_SHIFT=22)
 # zlib comes from cmake/Dependencies.cmake.
 target_compile_definitions(zlibstatic PUBLIC _FILE_OFFSET_BITS=64 _LARGEFILE64_SOURCE=1)
+if(ANDROID)
+  # bionic has the off64_t API but not glibc's _LFS64_LARGEFILE that zconf.h looks for.
+  target_compile_definitions(zlibstatic PUBLIC Z_LARGE64=1)
+endif()
 if(WIN32)
   # zconf.h otherwise uses 32-bit MinGW off_t for its nominal 64-bit API.
   target_compile_definitions(zlibstatic PUBLIC z_off_t=__INT64_TYPE__ Z_LARGE64=1)

@@ -449,10 +449,24 @@ TEST_CASE("an ARM32-only game runs natively where the CPU has AArch32 and transl
   CHECK(native.execution == nh::Execution::native);
   CHECK(native.abi == "armeabi-v7a");
 
+  CHECK(native.guest_abi.empty());
+
+  // The device's own libraries are installed; the game's stay for the translator.
   const auto translated = nh::plan(apk, other_host());
   CHECK(translated.execution == nh::Execution::translated_a32);
-  CHECK(translated.abi == "armeabi-v7a");
-  CHECK(translated.blockers.empty());
+  CHECK(translated.abi == "arm64-v8a");
+  CHECK(translated.guest_abi == "armeabi-v7a");
+  CHECK(translated.stand_ins == std::vector<std::string>{"libmain.so"});
+  // On a phone's screen so far.
+  CHECK(translated.blockers.size() == 1);
+  const auto phone = nh::on_phone_screen(other_host());
+  const auto on_phone = nh::plan(apk, phone);
+  CHECK(on_phone.blockers.empty());
+  CHECK(on_phone.supplies_vrapi());
+  // What the translator has no 32-bit side for yet is said before installing.
+  auto platform = apk;
+  platform.slices = {{"armeabi-v7a", {"libmain.so", "libovrplatformloader.so", "libvrapi.so"}}};
+  CHECK(nh::plan(platform, phone).blockers.size() == 1);
   // Extensions whose structures the A32 adapters do not translate stay out.
   for (const auto& name : translated.layer_extensions) CHECK(quest_xr::find(name)->isa == quest_xr::Isa::any);
   CHECK_FALSE(has(translated.layer_extensions, "XR_META_headset_id"));
@@ -1166,6 +1180,9 @@ TEST_CASE("a game is adapted from the assets the Venture APK carries") {
                           {"assets/game/lib/arm64-v8a/libovrplatformloader.so", bytes_of("venture platform")},
                           {"assets/game/lib/arm64-v8a/libopenxr_loader.so", bytes_of("khronos loader")},
                           {"assets/game/lib/arm64-v8a/libventure_gles.so", bytes_of("venture gles")},
+                          {"assets/game/lib/arm64-v8a/libventure_a32.so", bytes_of("translator")},
+                          {"assets/game/lib/arm64-v8a/libventure_a32_stub.so", bytes_of("stand-in")},
+                          {"assets/game/translator.dex", dex_file({"Lcom/venture/runtime/NativeLoader;"})},
                           {"assets/game/lib/armeabi-v7a/libventure_gles.so", bytes_of("venture gles 32")},
                           {"assets/game/platform_alias.so", stub},
                           {"assets/game/lib/armeabi-v7a/libvrapi.so", bytes_of("venture vrapi 32")},
@@ -1246,6 +1263,21 @@ TEST_CASE("a game is adapted from the assets the Venture APK carries") {
   auto x86 = plan;
   x86.abi = "x86_64";
   CHECK_THROWS(android::adapt_game(game, x86, venture_apk, work));
+
+  // A translated one gets arm64 libraries and a stand-in for each of its own,
+  // which stay for the translator with the same change to the Unity player.
+  auto translated = untouched;
+  translated.guest_abi = "armeabi-v7a";
+  translated.replace = {{"libvrapi.so", nh::Supply::vrapi}};
+  translated.stand_ins = {"libmain.so", "libunity.so"};
+  const auto edit_a32 = android::adapt_game(game, translated, venture_apk, work);
+  CHECK(contents(edit_a32.files.at("lib/arm64-v8a/libventure_a32.so")) == "translator");
+  CHECK(edit_a32.bytes.at("lib/arm64-v8a/libmain.so") == bytes_of("stand-in"));
+  CHECK(edit_a32.bytes.at("lib/arm64-v8a/libunity.so") == bytes_of("stand-in"));
+  CHECK_FALSE(edit_a32.bytes.contains("lib/arm64-v8a/libvrapi.so"));
+  CHECK(edit_a32.bytes.at("lib/armeabi-v7a/libunity.so") == bytes_of(provider + suffix));
+  CHECK_FALSE(edit_a32.files.contains("lib/armeabi-v7a/libvrapi.so"));
+  CHECK(android::dex::classes(edit_a32.bytes.at("classes3.dex")) == std::vector<std::string>{"Lcom/venture/runtime/NativeLoader;"});
   std::error_code ec;
   fs::remove(venture_apk, ec);
   fs::remove(game, ec);
@@ -1378,14 +1410,14 @@ TEST_CASE("a 32-bit game on a device with both ABIs declares the runtime library
   plan = nh::plan(apk, host);
   CHECK(plan.abi == "arm64-v8a");
   CHECK(plan.native_libraries == std::vector<std::string>{"libxr64.so"});
-  // On a CPU without AArch32 the same ARM32-only title is translated, and no
-  // manifest names a 32-bit runtime there: nothing is declared.
+  // On a CPU without AArch32 the same ARM32-only title is translated: what
+  // opens the runtime there is arm64 code.
   host.abis = {"arm64-v8a"};
   host.xr_system_libraries = {{"arm64-v8a", "libxr64.so"}};
   apk.slices = {{"armeabi-v7a", {"libmain.so", "libopenxr_loader.so"}}};
   plan = nh::plan(apk, host);
   CHECK(plan.execution == nh::Execution::translated_a32);
-  CHECK(plan.native_libraries.empty());
+  CHECK(plan.native_libraries == std::vector<std::string>{"libxr64.so"});
 }
 
 TEST_CASE("an OpenXR game declares the device's system runtime library so its loader may open it") {

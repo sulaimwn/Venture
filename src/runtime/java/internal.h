@@ -20,6 +20,7 @@ struct ThreadState {
   ~ThreadState();
 };
 ThreadState& thread_state();
+void set_host_vm(JavaVM*);  // by whatever started or adopted it
 JNIEnv* env_no_attach();
 jint attach_host(bool daemon, JavaVMAttachArgs* args, JNIEnv** out);
 jint detach_host();

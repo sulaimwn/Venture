@@ -27,10 +27,14 @@ else()
   # The NDK's unwinder marks its entry points hidden even for shared
   # libraries. Use a private archive copy so the legacy plugin can reach
   # the exact same unwinder as the bridge without exposing other symbols.
-  file(GLOB ndk_unwind "${VENTURE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/aarch64/libunwind.a")
+  set(venture_unwind_arch aarch64)
+  if(ANDROID_ABI STREQUAL "x86_64")  # an emulator build
+    set(venture_unwind_arch x86_64)
+  endif()
+  file(GLOB ndk_unwind "${VENTURE_ANDROID_NDK}/toolchains/llvm/prebuilt/*/lib/clang/*/lib/linux/${venture_unwind_arch}/libunwind.a")
   list(LENGTH ndk_unwind count)
   if(NOT count EQUAL 1)
-    message(FATAL_ERROR "Expected one AArch64 unwinder in the pinned NDK")
+    message(FATAL_ERROR "Expected one ${venture_unwind_arch} unwinder in the pinned NDK")
   endif()
   set(unwind_copy ${CMAKE_CURRENT_BINARY_DIR}/libventure_unwind.a)
   add_custom_command(OUTPUT ${unwind_copy}

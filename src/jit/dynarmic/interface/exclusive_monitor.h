@@ -95,7 +95,13 @@ public:
     /// another CPU's successful exclusive store fails even when the value was
     /// restored (ABA). No lock and no processor scan. Ordinary stores and LSE
     /// atomics do not advance it. Call before compiling any code.
-    void EnableGenerations();
+    ///
+    /// `held`: the store also keeps its granule's generation odd until its
+    /// compare-exchange is done, and every exclusive store advances it. Else a
+    /// CPU stopped between the two misses a whole change and restore, as it does
+    /// one made of pairs that read nothing in between. For guests whose lock-free
+    /// lists have no counter beside the pointer.
+    void EnableGenerations(bool held = false);
     static constexpr size_t GENERATION_BUCKETS = 4096;
 
 private:
@@ -118,6 +124,7 @@ private:
     friend VAddr* GetExclusiveMonitorAddressBase(ExclusiveMonitor*);
     friend size_t GetExclusiveMonitorProcessorStride();
     friend std::uint64_t* GetExclusiveMonitorGenerationBase(ExclusiveMonitor*);
+    friend bool ExclusiveMonitorHoldsGenerations(ExclusiveMonitor*);
     friend std::uint64_t* GetExclusiveMonitorGenerationSlot(ExclusiveMonitor*, size_t index);
 
     static constexpr VAddr RESERVATION_GRANULE_MASK = 0xFFFF'FFFF'FFFF'FFFFull;
@@ -137,6 +144,7 @@ private:
     std::atomic<size_t> active_count{0};
     struct alignas(64) Generation { std::uint64_t value = 0; };
     std::vector<Generation> generations;
+    bool generations_held = false;
 };
 
 }  // namespace Dynarmic

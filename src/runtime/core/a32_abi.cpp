@@ -1,5 +1,7 @@
 #include "common/environment.h"
 #include "core/a32_abi.h"
+#include "core/linker.h"
+#include "core/low_address_space.h"
 #include "core/error.h"
 #include "core/thread.h"
 #include "core/signals.h"
@@ -29,7 +31,9 @@ bool trace(const CallContext& ctx) {
   std::string_view remaining(filter);
   while (!remaining.empty()) {
     auto comma = remaining.find(',');
-    if (remaining.substr(0, comma) == ctx.info().name) return true;
+    const auto wanted = remaining.substr(0, comma);  // a name, or a prefix and *
+    if (wanted == ctx.info().name ||
+        (wanted.ends_with('*') && std::string_view(ctx.info().name).starts_with(wanted.substr(0, wanted.size() - 1)))) return true;
     if (comma == remaining.npos) break;
     remaining.remove_prefix(comma + 1);
   }
@@ -86,7 +90,7 @@ void write_bytes(GuestAddr address, const void* data, std::size_t size) {
 }
 void check_out(GuestAddr address) {
   check_range(address, 4);
-  if (!platform::memory_accessible(address, 4, true)) throw AbiError{err::kEFAULT};
+  if (!low32::writable(address, 4)) throw AbiError{err::kEFAULT};
 }
 std::uint32_t narrow_out(Type type, std::uint64_t bits) {
   bool signed_value = type.kind == Kind::OutLong || type.kind == Kind::OutOff || type.kind == Kind::OutTime;
@@ -242,6 +246,44 @@ const Descriptor* descriptor(std::string_view library, std::string_view symbol) 
         {"libvrapi.so", "vrapi_GetTrackingTransform", {Kind::Composite, "ovrPosef", 28, 4}, get_args, false, "VrApi.h"},
         {"libvrapi.so", "vrapi_SetTrackingTransform", {Kind::Void, "", 0, 4}, set_args, false, "VrApi.h"}};
     for (const auto& entry : transforms) if (entry.symbol == symbol) return &entry;
+  }
+  // VrApi.h and VrApi_Input.h, 1.22 to 1.50: what later OVRPlugins import on top
+  // of the pinned 1.21 inventory (OVRPlugin 1.51 in a 32-bit Unity 2019 game).
+  // The records behind the pointers hold no pointer, so one layout serves both.
+  if (library == "libvrapi.so") {
+    static constexpr Type mobile{Kind::Handle, "ovrMobile", 0, 4}, chain{Kind::Handle, "ovrTextureSwapChain", 0, 4},
+        i32{Kind::I32, "", 0, 4}, u32{Kind::U32, "", 0, 4}, i64{Kind::I64, "", 0, 8}, u64{Kind::U64, "", 0, 8},
+        f64{Kind::F64, "", 0, 8};
+    static constexpr Type frame[]{mobile, u64}, event[]{{Kind::Layout, "ovrEventHeader", 0, 4}},
+        create2[]{i32, i32, i32, i32, i32, i32}, create3[]{i32, i64, i32, i32, i32, i32},
+        create4[]{{Kind::Layout, "ovrSwapChainCreateInfo", 0, 4}},
+        sampler[]{chain, {Kind::Layout, "ovrTextureSamplerState", 0, 4}},
+        foveation[]{chain, i32, {Kind::Ptr, "VkImage *", 8, 4}, {Kind::Ptr, "uint32_t *", 4, 4}, {Kind::Ptr, "uint32_t *", 4, 4}},
+        color[]{mobile, {Kind::Layout, "ovrHmdColorDesc", 0, 4}}, headset[]{mobile},
+        pose[]{mobile, u32, f64, {Kind::Layout, "ovrHandPoseHeader", 0, 4}},
+        hand[]{mobile, i32, {Kind::Layout, "ovrHandSkeletonHeader", 0, 4}};
+    static constexpr std::string_view source = "VrApi 1.22 to 1.50 headers";
+    static constexpr Descriptor later[]{
+        {"libvrapi.so", "vrapi_WaitFrame", i32, frame, false, source},
+        {"libvrapi.so", "vrapi_BeginFrame", i32, frame, false, source},
+        {"libvrapi.so", "vrapi_PollEvent", i32, event, false, source},
+        {"libvrapi.so", "vrapi_CreateTextureSwapChain2", chain, create2, false, source},
+        {"libvrapi.so", "vrapi_CreateTextureSwapChain3", chain, create3, false, source},
+        {"libvrapi.so", "vrapi_CreateTextureSwapChain4", chain, create4, false, source},
+        // Always null (hle/vrapi/register.cpp), so its arguments are not read.
+        {"libvrapi.so", "vrapi_CreateAndroidSurfaceSwapChain3", chain, {}, false, source},
+        {"libvrapi.so", "vrapi_GetTextureSwapChainBufferFoveationVulkan", i32, foveation, false, source},
+        {"libvrapi.so", "vrapi_GetTextureSwapChainSamplerState", i32, sampler, false, source},
+        {"libvrapi.so", "vrapi_SetTextureSwapChainSamplerState", i32, sampler, false, source},
+        {"libvrapi.so", "vrapi_GetHmdColorDesc", {Kind::Composite, "ovrHmdColorDesc", 8, 4}, headset, false, source},
+        {"libvrapi.so", "vrapi_SetClientColorDesc", i32, color, false, source},
+        {"libvrapi.so", "vrapi_GetHandPose", i32, pose, false, source},
+        {"libvrapi.so", "vrapi_GetHandSkeleton", i32, hand, false, source},
+        {"libvrapi.so", "vrapi_GetHandMesh", i32, hand, false, source},
+        {"libvrapi.so", "_Z17vrapi_GetHandPoseP9ovrMobilejdP18ovrHandPoseHeader_", i32, pose, false, source},
+        {"libvrapi.so", "_Z17vrapi_GetHandMeshP9ovrMobile14ovrHandedness_P18ovrHandMeshHeader_", i32, hand, false, source},
+        {"libvrapi.so", "_Z21vrapi_GetHandSkeletonP9ovrMobile14ovrHandedness_P22ovrHandSkeletonHeader_", i32, hand, false, source}};
+    for (const auto& entry : later) if (entry.symbol == symbol) return &entry;
   }
   // The Unity plugin's Internal init wrappers have no pinned declaration; the
   // public wrappers tail-call them with the same app ID and JNI context.
@@ -521,7 +563,10 @@ void trace_enter(CallContext& ctx) {
   ArgCursor32 cursor(ctx.cpu()); std::string args;
   for (auto type : ctx.info().a32->arguments) { if (!args.empty()) args += ", "; args += display(type, cursor.next(type)); }
   // Never dereference strings, buffers, tokens or callback addresses in traces.
-  log::info("a32-hle", "{}!{}({})", ctx.info().library, ctx.info().name, args);
+  const auto lr = ctx.cpu().lr();
+  const auto* caller = Linker::get().library_at(lr & ~GuestAddr{1});
+  log::info("a32-hle", "{}!{}({}) from {}+{:#x}", ctx.info().library, ctx.info().name, args, caller ? caller->soname() : "?",
+            std::uint64_t(lr - (caller ? caller->load_bias : 0)));
 }
 void trace_leave(CallContext& ctx) {
   if (!trace(ctx) || !ctx.info().a32) return;

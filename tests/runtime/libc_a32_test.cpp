@@ -341,6 +341,24 @@ TEST_CASE("A32 pthread wire sizes, static types and live owner indices") {
   CHECK(call("pthread_rwlock_unlock", {p}) == 0);
   CHECK(words[10] == 0xdeadbeef);
 }
+TEST_CASE("A32 dlopen gives a library one handle until its last dlclose") {
+  static HleLibrary dl("libdl.so");
+  hle::libc::register_libdl(dl);
+  test::LowMemory32 memory;
+  auto* text = memory.at<char>();
+  std::strcpy(text, "libm.so");
+  std::strcpy(text + 16, "libc.so");
+  const auto p = h2g32(text);
+  const auto first = call(dl, "dlopen", {p, 0});
+  REQUIRE(first);
+  CHECK(call(dl, "dlopen", {p, 0}) == first);
+  const auto other = call(dl, "dlopen", {p + 16, 0});
+  CHECK(other != first);
+  CHECK(call(dl, "dlclose", {first}) == 0);
+  CHECK(call(dl, "dlclose", {first}) == 0);
+  CHECK(call(dl, "dlclose", {first}) == UINT32_MAX);
+  CHECK(call(dl, "dlclose", {other}) == 0);
+}
 TEST_CASE("A32 pthread_create with an explicit real-time policy starts the thread as 32-bit bionic does") {
   // FMOD (Unity 5 games such as CubeyTube) starts its mixer with SCHED_FIFO; 32-bit bionic only warns.
   test::LowMemory32 memory, code(false, true);

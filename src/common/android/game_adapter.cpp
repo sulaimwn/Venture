@@ -109,12 +109,20 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
         bytes("assets/quest_layer/venture_quest_layer.json");
   }
 
+  // A translated game: Android loads the stand-ins, whose code the translator
+  // runs from the game's own libraries, still in the APK.
+  if (!plan.guest_abi.empty()) {
+    edit.files[lib + "libventure_a32.so"] = file(ours + "libventure_a32.so");
+    const auto stand_in = bytes(ours + "libventure_a32_stub.so");
+    for (const auto& name : plan.stand_ins) edit.bytes[lib + name] = stand_in;
+  }
+
   // Unity's built-in Gear VR provider looks up the package supplying its
   // runtime before calling vrapi_Initialize. Point only the complete C string
   // in this ABI's Unity player at the installed provider. Leave unrelated
   // Android component names, embedded text and all offsets alone.
   if (plan.supplies_vrapi()) {
-    if (const auto* entry = source.find(lib + "libunity.so")) {
+    if (const auto* entry = source.find("lib/" + plan.game_abi() + "/libunity.so")) {
       constexpr std::string_view old = "com.oculus.systemactivities";
       constexpr auto provider = native_host::kVenturePackage;
       static_assert(provider.size() <= old.size());
@@ -146,6 +154,7 @@ ApkEdit adapt_game(const fs::path& game, const native_host::Plan& plan, const fs
     edit.bytes[name] = std::move(data);
   };
   if (plan.platform_broker || plan.supplies_xr_loader()) add_dex(bytes(assets + "classes.dex"));
+  if (!plan.guest_abi.empty()) add_dex(bytes(assets + "translator.dex"));
   if (plan.meta_java)
     for (const auto& entry : venture.entries()) {
       if (!entry.name.starts_with(assets + "meta/") || !entry.name.ends_with(".dex")) continue;

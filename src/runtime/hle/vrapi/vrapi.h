@@ -4,6 +4,13 @@
 namespace venture::hle::vrapi {
 void register_libraries();
 void register_a32_adapters();
+// What the A32 adapters need from the core behind them: the PC's (vrapi.cpp),
+// or a device's own libvrapi.so (src/android_translator/vrapi.cpp).
+bool still_open(const abi::Mobile *);
+bool still_open(const abi::TextureSwapChain *);
+// The guest's Java and EGL handles, as that core uses them.
+void host_java(abi::Java &);
+void host_mode(abi::Mode &);
 namespace guest {
 using namespace abi;
 std::int32_t vrapi_Initialize(const Init *);

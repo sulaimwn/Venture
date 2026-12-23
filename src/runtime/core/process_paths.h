@@ -12,6 +12,12 @@ inline std::optional<std::string> host_path_to_guest(std::string_view path) {
   // Every guest path passes here first (vfs resolve_path); it may be any bytes.
   const auto requested = paths::from_utf8(path).lexically_normal();
   if (!requested.is_absolute()) return std::nullopt;
+  if (c.on_device()) {
+    const auto lib = c.native_lib_dir.lexically_normal();
+    const auto inside = paths::generic_utf8(requested.lexically_relative(lib));
+    if (inside.empty() || inside.starts_with("..")) return std::nullopt;
+    return inside == "." ? c.device_lib_dir : c.device_lib_dir + "/" + inside;
+  }
   const std::array<std::pair<std::filesystem::path, std::string>, 9> roots{{
       {c.apk, c.guest_apk_path()},
       {c.native_lib_dir, c.guest_native_lib_dir()},
