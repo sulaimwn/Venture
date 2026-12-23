@@ -513,6 +513,18 @@ int fd_ioctl(int fd, std::uint64_t request, void* arg) {
     *static_cast<int*>(arg) = static_cast<int>(std::min<std::int64_t>(n, INT_MAX));
     return 0;
   }
+  if (request == 0x5421) {  // FIONBIO: older network code's way to O_NONBLOCK
+    if (!arg) return -err::efault;
+    int on = 0;
+    std::memcpy(&on, arg, sizeof(on));
+    if (on) f->flags |= o_nonblock;
+    else f->flags &= ~o_nonblock;
+    return 0;
+  }
+  if (request == 0x5450 || request == 0x5451) {  // FIONCLEX, FIOCLEX
+    const int flags = FdTable::get().get_fd_flags(fd);
+    return flags < 0 ? flags : FdTable::get().set_fd_flags(fd, request == 0x5451 ? flags | 1 : flags & ~1);
+  }
   if (request == 0x8913 && dynamic_pointer_cast<SocketFile>(f)) {
     if (!arg) return -err::efault;
     char name[16];
@@ -597,10 +609,12 @@ std::int64_t writev32(int fd, const Iovec32* v, int n) { return vector32(fd, v, 
 int open32(const char* p, int flags, a32::VarArgs32 args) { return open_guest(p, flags, flags & 0100 ? args.next<std::uint32_t>() : 0); }
 int openat32(int fd, const char* p, int flags, a32::VarArgs32 args) { return open_at_guest(fd, p, flags, flags & 0100 ? args.next<std::uint32_t>() : 0); }
 int ioctl32(int fd, int request, a32::VarArgs32 args) {
-  // fd_ioctl accepts only FIONREAD (one int) and FIOCLEX/FIONCLEX (no payload).
-  // Unknown requests return ENOTTY before touching their ABI-dependent payload.
-  if (request != 0x541b && request != 0x5451 && request != 0x5450) return failure(err::enotty);
-  return ioctl_file(fd, std::uint32_t(request), request == 0x541b ? args.next<void*>() : nullptr);
+  // FIONREAD and FIONBIO take one int, SIOCGIFFLAGS a name of 16 bytes and the flags behind
+  // it (the same in both layouts), FIOCLEX and FIONCLEX nothing. Unknown requests return
+  // ENOTTY before touching their ABI-dependent payload.
+  const bool payload = request == 0x541b || request == 0x5421 || request == 0x8913;
+  if (!payload && request != 0x5451 && request != 0x5450) return failure(err::enotty);
+  return ioctl_file(fd, std::uint32_t(request), payload ? args.next<void*>() : nullptr);
 }
 int fcntl32(int fd, int cmd, a32::VarArgs32 args) {
   if (cmd == 5 || cmd == 6 || cmd == 7) {
