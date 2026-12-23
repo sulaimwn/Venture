@@ -23,6 +23,9 @@
 #include <string_view>
 #include <thread>
 #include <tuple>
+#ifdef __ANDROID__
+#include <sys/system_properties.h>
+#endif
 
 namespace venture::hot_spots {
 namespace {
@@ -42,6 +45,13 @@ constexpr std::size_t kRecent = 1024;   // a thread's last ten seconds of sample
 
 const bool on = [] {
   if (profile::enabled) return false;  // VENTURE_PROFILE samples these threads itself
+#ifdef __ANDROID__
+  // Off unless asked for: nobody reads these lines on a phone, and a device
+  // that translates ARM code itself deadlocks when a sample's signal arrives
+  // while it flushes that code (libndk_translation's FlushGuestCodeCache).
+  char asked[PROP_VALUE_MAX] = {};
+  return __system_property_get("debug.venture.hot_spots", asked) > 0 && asked[0] == '1';
+#endif
   const auto* e = environment::getenv("VENTURE_HOT_SPOTS");
   return !(e && std::string_view(e) == "0");
 }();

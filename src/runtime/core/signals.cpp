@@ -841,7 +841,8 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
     row.host_call = thread.host_call.load(std::memory_order_relaxed);
     if (cpu.isa() != GuestIsa::a64) {
       for (int i = 0; i < 4; ++i) row.arguments[i] = static_cast<std::uint32_t>(cpu.x(i));
-      platform::read_memory(row.arguments[1], &row.pointee, sizeof(row.pointee));
+      if (row.arguments[1] >= 0x10000 && !(row.arguments[1] & 3))
+        platform::read_memory(row.arguments[1], &row.pointee, sizeof(row.pointee));
       return;
     }
     auto fp = cpu.frame_pointer();
