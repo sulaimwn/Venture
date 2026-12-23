@@ -180,25 +180,50 @@ void start(JavaVM* vm, JNIEnv* env) {
 }  // namespace
 }  // namespace venture
 
+namespace {
+// Starts the translator with the first library. Says what is wrong, or nothing.
+std::string started(JavaVM* vm, JNIEnv* env) {
+  static std::mutex mutex;
+  static std::optional<std::string> failure;  // empty string: started
+  std::lock_guard lock(mutex);
+  if (!failure) try {
+    venture::start(vm, env);
+    failure = "";
+  } catch (const std::exception& e) {
+    failure = e.what();
+  }
+  return *failure;
+}
+}  // namespace
+
 // The JNI_OnLoad of a stand-in: `library` is the 32-bit library of that name.
 extern "C" __attribute__((visibility("default"))) jint venture_a32_load(JavaVM* vm, const char* library) {
   using namespace venture;
-  static std::mutex mutex;
-  static std::optional<std::string> failure;  // empty string: started
   JNIEnv* env = nullptr;
   if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
-  std::string error;
-  {
-    std::lock_guard lock(mutex);
-    if (!failure) try {
-      start(vm, env);
-      failure = "";
-    } catch (const std::exception& e) {
-      failure = e.what();
-    }
-    error = *failure;
-  }
+  auto error = started(vm, env);
   if (error.empty() && java::load_guest_library(library, java::current_loader(), &error)) return JNI_VERSION_1_6;
   log::error("a32", "{}: {}", library, error);
   return JNI_ERR;
+}
+
+// The ANativeActivity_onCreate of a stand-in. Most games have loaded the library by then, some leave that to Android.
+extern "C" __attribute__((visibility("default"))) void venture_a32_native_activity(const char* library, void* activity,
+                                                                                    const void* saved, std::size_t size) {
+  using namespace venture;
+  auto* const env = a32_host::activity_env(activity);
+  JavaVM* vm = nullptr;
+  std::string error = "Java's VM is not there";
+  if (env->GetJavaVM(&vm) == JNI_OK) error = started(vm, env);
+  if (error.empty()) try {
+    // Android's own class makes this call: the game's class loader is that of its screen.
+    java::LocalFrame frame(env);
+    auto type = env->GetObjectClass(a32_host::activity_object(activity));
+    auto loader = env->CallObjectMethod(type, env->GetMethodID(env->GetObjectClass(type), "getClassLoader", "()Ljava/lang/ClassLoader;"));
+    if (java::load_guest_library(library, loader, &error)) return a32_host::create_native_activity(library, activity, saved, size);
+  } catch (const std::exception& e) {
+    error = e.what();
+  }
+  log::error("a32", "{}: {}", library, error);
+  if (!env->ExceptionCheck()) env->ThrowNew(env->FindClass("java/lang/UnsatisfiedLinkError"), error.c_str());
 }

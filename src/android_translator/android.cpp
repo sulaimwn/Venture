@@ -117,6 +117,7 @@ void register_android() {
       if (static_cast<std::int32_t>(timeout) >= 0) break;
     } while (static_cast<std::int32_t>(c.x(0)) == ALOOPER_POLL_CALLBACK && (c.return_x(timeout), true));
   });
+  register_native_activity(*lib);
   add(*lib, "ASensorManager_getInstance", [](CallContext& c) { c.return_x(sensor_manager); });
   add(*lib, "ASensorManager_createEventQueue", [](CallContext& c) { c.return_x(sensor_queue); });
   add(*lib, "ASensorManager_getSensorList", [](CallContext& c) {

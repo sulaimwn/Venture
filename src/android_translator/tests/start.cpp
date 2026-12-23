@@ -42,7 +42,13 @@ int main() try {
     find("libvrapi.so", name);
   for (const auto* name : {"xrCreateInstance", "xrGetInstanceProcAddr", "xrEndFrame"}) find("libopenxr_loader.so", name);
   for (const auto* name : {"eglGetDisplay", "eglSwapBuffers"}) find("libEGL.so", name);
-  find("libandroid.so", "ANativeWindow_fromSurface");
+  // What Unreal's native activity uses of Android.
+  for (const auto* name : {"ANativeWindow_fromSurface", "ALooper_addFd", "ALooper_pollAll", "AInputQueue_attachLooper",
+                           "AInputQueue_getEvent", "AInputEvent_getSource", "AKeyEvent_getKeyCode", "AMotionEvent_getX",
+                           "AMotionEvent_getAxisValue", "AAssetManager_fromJava", "AAssetManager_open", "AAssetDir_getNextFileName",
+                           "AAsset_getBuffer", "AAsset_openFileDescriptor64", "AConfiguration_fromAssetManager",
+                           "AConfiguration_getLanguage", "ANativeActivity_setWindowFormat", "ANativeActivity_finish"})
+    find("libandroid.so", name);
   find("libc.so", "pthread_mutex_lock");
   if (const auto key = find("libmediandk.so", "AMEDIAFORMAT_KEY_BIT_RATE"))
     if (const auto text = *g2h<std::uint32_t>(key); std::strcmp(g2h<const char>(text), "bitrate")) {
