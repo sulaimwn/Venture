@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <map>
 #include <mutex>
@@ -170,6 +171,11 @@ bool offered(std::string_view name) {
       name.find("memory_object") != name.npos || name.find("semaphore") != name.npos) return false;
   return name != "GL_EXT_buffer_storage" && name != "GL_KHR_debug";
 }
+// Quest games that draw both eyes at once, and smoothed, need GL_OVR_multiview_multisampled_render_to_texture.
+// Google's OpenGL ES on Vulkan, the driver of phones with Samsung's own chips among others, has multiview but
+// not that, and such games stay black. They get both eyes there, without the smoothing.
+constexpr std::string_view kViews = "GL_OVR_multiview", kSmoothViews = "GL_OVR_multiview_multisampled_render_to_texture";
+std::atomic<bool> stand_in_for_smooth_views{false};
 const Extensions& extensions() {
   static std::mutex mutex;
   static std::map<GLint, Extensions> by_version;
@@ -194,8 +200,23 @@ const Extensions& extensions() {
       static const Extensions none;
       return none;
     }
+    const auto has = [&](std::string_view name) { return std::ranges::find(it->second.names, name) != it->second.names.end(); };
+    if (has(kViews) && !has(kSmoothViews)) {
+      it->second.names.emplace_back(kSmoothViews);
+      it->second.all.append(kSmoothViews).append(" ");
+      if (!stand_in_for_smooth_views.exchange(true)) log::info("gles", "This driver draws both eyes at once only without smoothing");
+    }
   }
   return it->second;
+}
+// Android's own library has the function whatever the driver can do.
+void smooth_views(GLenum target, GLenum attachment, GLuint texture, GLint level, GLsizei samples, GLint first, GLsizei count) {
+  static const auto smooth = reinterpret_cast<PFNGLFRAMEBUFFERTEXTUREMULTISAMPLEMULTIVIEWOVRPROC>(
+      eglGetProcAddress("glFramebufferTextureMultisampleMultiviewOVR"));
+  static const auto plain = reinterpret_cast<PFNGLFRAMEBUFFERTEXTUREMULTIVIEWOVRPROC>(eglGetProcAddress("glFramebufferTextureMultiviewOVR"));
+  extensions();
+  if (stand_in_for_smooth_views && plain) plain(target, attachment, texture, level, first, count);
+  else if (smooth) smooth(target, attachment, texture, level, samples, first, count);
 }
 const GLubyte* gl_text(const char* text) { return text ? reinterpret_cast<const GLubyte*>(low_string(text)) : nullptr; }
 const GLubyte* get_string(GLenum name) {
@@ -502,6 +523,7 @@ void register_graphics() {
   ADAPT(glClientWaitSync, glClientWaitSync);
   ADAPT(glGetSynciv, glGetSynciv);
   ADAPT(glEGLImageTargetTexture2DOES, image_texture);
+  ADAPT(glFramebufferTextureMultisampleMultiviewOVR, smooth_views);
 #undef ADAPT
   {
     std::lock_guard lock(registry_mutex);
