@@ -1009,6 +1009,17 @@ XRAPI_ATTR XrResult XRAPI_CALL suggest_simple(XrInstance handle, const XrInterac
   }
   if (direct != XR_ERROR_PATH_UNSUPPORTED || info->next) return direct;
 #endif
+  // A Quest refuses Pico's controllers too, and games made for both go by that:
+  // they suggest Quest's own only after the refusal.
+  {
+    char profile[XR_MAX_PATH_LENGTH];
+    uint32_t size = 0;
+    const auto name = resolve<PFN_xrPathToString>(instance->next, handle, "xrPathToString");
+    if (name && XR_SUCCEEDED(name(handle, info->interactionProfile, sizeof profile, &size, profile)) &&
+        (std::string_view(profile).starts_with("/interaction_profiles/pico/") ||
+         std::string_view(profile).starts_with("/interaction_profiles/bytedance/")))
+      return XR_ERROR_PATH_UNSUPPORTED;
+  }
   // Some games terminate on the first unsupported controller. Keep the
   // game's own simple bindings when present, otherwise translate common
   // poses, haptics and buttons without inventing axes or touch sensors.
