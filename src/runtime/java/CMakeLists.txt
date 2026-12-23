@@ -19,7 +19,7 @@ target_include_directories(venture_jvmti_agent PRIVATE "${VENTURE_JAVA_HOME}/inc
 target_compile_options(venture_jvmti_agent PRIVATE -Wall -Wextra -Wpedantic)
 add_library(venture_java STATIC
   execution_freeze.cpp gc_clock.cpp
-  abi.cpp jvm.cpp guest_jni.cpp jni32.cpp native_bridge.cpp elf_exports.cpp conversion.cpp method_hooks.cpp
+  abi.cpp jvm.cpp jvm_start.cpp guest_jni.cpp jni32.cpp native_bridge.cpp elf_exports.cpp conversion.cpp method_hooks.cpp
   ../platform/${java_platform}/java_host.cpp
   ../platform/${java_platform}/java_entry.S)
 target_include_directories(venture_java PUBLIC

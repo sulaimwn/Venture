@@ -1,0 +1,158 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Loads a game's 32-bit libraries under the ARM32 translator, inside the
+// game's own process. ART runs the game's Java and loads arm64 libraries; for
+// each 32-bit one it finds a stand-in of the same name (stub.c), which comes
+// here. Everything the game's code then loads itself goes through the guest
+// linker.
+#include <jni.h>
+#include <sys/stat.h>
+
+#include <cstdlib>
+#include <filesystem>
+#include <format>
+#include <mutex>
+#include <optional>
+#include <string>
+
+#include "android_translator/host.h"
+#include "common/log.h"
+#include "common/paths.h"
+#include "core/address_space.h"
+#include "core/guest_heap.h"
+#include "core/low_address_space.h"
+#include "core/process.h"
+#include "core/process_image.h"
+#include "core/process_runtime.h"
+#include "core/thread_runtime.h"
+#include "cpu/cpu.h"
+#include "hle/registry.h"
+#include "java/internal.h"
+#include "java/method_hooks.h"
+#include "platform/low_memory.h"
+
+namespace venture::java {
+// JVMTI hooks of Java methods, which mods use on a PC.
+jint dispatch_method_hook(JNIEnv*, jmethodID, jobject, std::span<const jvalue>, jvalue*) { return 0; }
+void register_method_hook_library() {}
+bool stop_jvm(std::string* error) {  // DestroyJavaVM from the guest: ART refuses it too
+  if (error) *error = "Android's VM cannot be destroyed";
+  return false;
+}
+}  // namespace venture::java
+
+namespace venture {
+namespace {
+// ART keeps its heap and whatever it maps later below 4 GiB as well. A Quest
+// gave a 32-bit game its whole 4 GiB, of which few games used half.
+constexpr std::uint64_t guest_memory = 1536ull << 20, guest_heap_size = 512ull << 20;
+
+struct Environment {
+  std::string package, apk, libraries, data, cache;
+};
+std::string text(JNIEnv* env, jobjectArray array, jsize index) {
+  auto string = static_cast<jstring>(env->GetObjectArrayElement(array, index));
+  if (!string) return {};
+  const auto* chars = env->GetStringUTFChars(string, nullptr);
+  std::string out = chars ? chars : "";
+  if (chars) env->ReleaseStringUTFChars(string, chars);
+  env->DeleteLocalRef(string);
+  return out;
+}
+void check(JNIEnv* env, const char* step) {
+  if (!env->ExceptionCheck()) return;
+  env->ExceptionDescribe();
+  env->ExceptionClear();
+  throw std::runtime_error(std::string("Java exception: ") + step);
+}
+Environment environment(JNIEnv* env, jclass helper) {
+  const auto method = env->GetStaticMethodID(helper, "environment", "()[Ljava/lang/String;");
+  check(env, "NativeLoader.environment");
+  auto values = static_cast<jobjectArray>(env->CallStaticObjectMethod(helper, method));
+  check(env, "NativeLoader.environment()");
+  Environment out{text(env, values, 0), text(env, values, 1), text(env, values, 2), text(env, values, 3), text(env, values, 4)};
+  env->DeleteLocalRef(values);
+  return out;
+}
+
+void start(JavaVM* vm, JNIEnv* env) {
+  auto helper = env->FindClass("com/venture/runtime/NativeLoader");
+  check(env, "com.venture.runtime.NativeLoader");
+  const auto device = environment(env, helper);
+  log::info("a32", "Translating the 32-bit libraries of {}", device.package);
+
+  auto& config = process_config();
+  config.package = device.package;
+  config.apk = device.apk;
+  config.device_lib_dir = device.libraries;
+  config.data_dir = device.data;
+  config.guest_cache_dir = device.cache;
+  // The translator's own files: extracted libraries, by the APK they came from.
+  struct stat apk{};
+  if (stat(device.apk.c_str(), &apk)) throw std::runtime_error("cannot read " + device.apk);
+  const std::filesystem::path own = std::filesystem::path(device.cache) / "venture-a32";
+  setenv("VENTURE_DATA_DIR", own.c_str(), 1);
+  config.cache_dir = own / std::format("{:x}-{:x}", apk.st_size, static_cast<long long>(apk.st_mtime));
+  config.native_lib_dir = config.cache_dir / "lib";
+  std::error_code ignored;
+  if (std::filesystem::is_directory(own, ignored))
+    for (const auto& entry : std::filesystem::directory_iterator(own, ignored))
+      if (entry.path() != config.cache_dir) std::filesystem::remove_all(entry.path(), ignored);
+  std::filesystem::create_directories(config.native_lib_dir);
+  select_process_isa(GuestIsa::a32);
+  config.properties["ro.build.version.sdk"] = std::to_string(config.sdk_level);
+
+  platform::share_low_memory(guest_memory);
+  guest_heap::set_arena_size(guest_heap_size);
+  AddressSpace::get().initialize(GuestIsa::a32);
+  extract_native_libraries();
+  freeze_process_isa();
+
+  java::set_host_vm(vm);
+  java::init_bridge(env);
+  check(env, "the JNI bridge");
+  register_all_hle_libraries();
+  a32_host::register_android();
+  a32_host::register_graphics();
+  a32_host::register_vrapi();
+  java::register_jni_library();
+  process_image::publish();
+  Linker::get().set_search_paths({paths::utf8(config.native_lib_dir)});
+  // The app's process is the guest's: its exit() ends it at once.
+  set_terminal_guest_process_exit(true);
+
+  // Classes that native-created threads look up are the game's.
+  auto type = env->GetObjectClass(helper);
+  auto loader = env->CallObjectMethod(helper, env->GetMethodID(type, "getClassLoader", "()Ljava/lang/ClassLoader;"));
+  check(env, "the game's class loader");
+  java::set_app_class_loader(loader);
+  env->DeleteLocalRef(loader);
+  env->DeleteLocalRef(type);
+  env->DeleteLocalRef(helper);
+  const auto layout = low32::layout();
+  log::info("a32", "Ready: {} MiB of guest memory in {} ranges, {}", layout.total >> 20, layout.ranges, cpu_backend().info().name);
+}
+}  // namespace
+}  // namespace venture
+
+// The JNI_OnLoad of a stand-in: `library` is the 32-bit library of that name.
+extern "C" __attribute__((visibility("default"))) jint venture_a32_load(JavaVM* vm, const char* library) {
+  using namespace venture;
+  static std::mutex mutex;
+  static std::optional<std::string> failure;  // empty string: started
+  JNIEnv* env = nullptr;
+  if (vm->GetEnv(reinterpret_cast<void**>(&env), JNI_VERSION_1_6) != JNI_OK) return JNI_ERR;
+  std::string error;
+  {
+    std::lock_guard lock(mutex);
+    if (!failure) try {
+      start(vm, env);
+      failure = "";
+    } catch (const std::exception& e) {
+      failure = e.what();
+    }
+    error = *failure;
+  }
+  if (error.empty() && java::load_guest_library(library, java::current_loader(), &error)) return JNI_VERSION_1_6;
+  log::error("a32", "{}: {}", library, error);
+  return JNI_ERR;
+}

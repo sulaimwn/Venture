@@ -256,10 +256,52 @@ TEST_CASE("A32 VrApi 1.21 wire layouts, sret, Token32 and frame submission") {
   ++frame.frame_index;
   REQUIRE(c.v("vrapi_SubmitFrame2", {mobile, c.put(2432, frame)}) == 0);
   CHECK(ventureMockXrStats().cylinder == cylinders + 2);
+  // Later OVRPlugins (1.51 in a 32-bit Unity 2019 game): the format is a 64-bit
+  // argument after one word, so it starts at the next even register.
+  const auto wide_ring = std::uint32_t(c.call("libvrapi.so", "vrapi_CreateTextureSwapChain3",
+      CallBuilder32{}.value(0).value(std::int64_t(0x8058)).value(64).value(32).value(1).value(2)));
+  REQUIRE(wide_ring);
+  CHECK(c.v("vrapi_GetTextureSwapChainLength", {wide_ring}) == 2);
+  vr::abi::TextureSamplerState sampler{};
+  const auto sampler_at = c.put(5760, sampler);
+  c.put(5760 + 36, 0xfeedfaceu);
+  CHECK(c.v("vrapi_GetTextureSwapChainSamplerState", {wide_ring, sampler_at}) == 0);
+  CHECK(*c.memory.at<std::uint32_t>(5760 + 36) == 0xfeedface);
+  CHECK(c.v("vrapi_SetTextureSwapChainSamplerState", {wide_ring, sampler_at}) == 0);
+  c.v("vrapi_DestroyTextureSwapChain", {wide_ring});
+  const auto wait_next = [&](const char *name) {
+    return std::int32_t(c.call("libvrapi.so", name,
+        CallBuilder32{}.value(mobile).value(std::uint64_t(frame.frame_index + 1))));
+  };
+  CHECK(wait_next("vrapi_WaitFrame") == 0);
+  CHECK(wait_next("vrapi_BeginFrame") == 0);
+  ++frame.frame_index;
+  REQUIRE(c.v("vrapi_SubmitFrame2", {mobile, c.put(2432, frame)}) == 0);
+  const auto event = c.put(5824, -1);
+  std::int32_t polled = 0;
+  for (int i = 0; i < 16 && (polled = std::int32_t(c.v("vrapi_PollEvent", {event}))) == 0; ++i) {}
+  CHECK(polled == vr::abi::event_unavailable);
+  CHECK(*g2h<std::int32_t>(event) == 0);
+  // An 8-byte record comes back through the hidden pointer on ARM32.
+  const auto color = c.memory.address + 5888;
+  c.put(5888 + 8, 0xfeedfaceu);
+  c.call("libvrapi.so", "vrapi_GetHmdColorDesc", CallBuilder32{}.pointer(color).value(mobile));
+  CHECK(g2h<vr::abi::ColorDesc>(color)->color_space == 2);
+  CHECK(*c.memory.at<std::uint32_t>(5888 + 8) == 0xfeedface);
+  CHECK(c.v("vrapi_SetClientColorDesc", {mobile, color}) == 0);
+  // A controller's device ID is no hand, and a header without the version is refused.
+  c.put(6000, vr::abi::hand_version);
+  CHECK(std::int32_t(c.call("libvrapi.so", "vrapi_GetHandPose",
+            CallBuilder32{}.value(mobile).value(1u).value(time).pointer(c.memory.address + 6000))) ==
+        vr::abi::no_device);
+  c.put(6000, 0u);
+  CHECK(std::int32_t(c.v("vrapi_GetHandSkeleton", {mobile, 1, c.memory.address + 6000})) == vr::abi::invalid);
+  CHECK(std::int32_t(c.v("vrapi_GetHandMesh", {mobile, 1, c.memory.address + 6000})) == vr::abi::invalid);
+  CHECK(c.v("vrapi_CreateAndroidSurfaceSwapChain3") == 0);
   vr::abi32::LegacyFrame legacy{};
   legacy.type = 3;
   legacy.layer_count = 1;
-  legacy.frame_index = 3;
+  legacy.frame_index = frame.frame_index + 1;
   legacy.swap_interval = 1;
   legacy.layers[0].color_scale = 1;
   legacy.layers[0].src_blend = 1;

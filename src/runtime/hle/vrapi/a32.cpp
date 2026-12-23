@@ -9,7 +9,6 @@
 #include "gfx/a32_handles.h"
 #include "hle/vrapi/abi32.h"
 #include "hle/vrapi/integration.h"
-#include "hle/vrapi/state.h"
 #include "hle/vrapi/vrapi.h"
 #include "xr/haptic_output.h"
 #include <mutex>
@@ -60,7 +59,11 @@ template <class T> std::uint32_t insert(T *value) {
                      .value
                : 0;
 }
-abi::Java java(abi32::Java j) { return {j.vm, j.env, j.activity}; }
+abi::Java java(abi32::Java j) {
+  abi::Java out{j.vm, j.env, j.activity};
+  host_java(out);
+  return out;
+}
 
 // Only the explicitly listed, layout-invariant pointees below use identity
 // pointers. Handles and Java/version structures always pass through this layer.
@@ -185,6 +188,7 @@ void enter(CallContext &ctx) {
   }
   auto w = load<abi32::Mode>(ctx.x(0));
   abi::Mode n{w.type, w.flags, java(w.java), w.display, w.window, w.context};
+  host_mode(n);
   auto token = insert(guest::vrapi_EnterVrMode(&n));
   log::info("vrapi", "A32 EnterVrMode -> {}", token ? "entered" : "failed");
   ctx.return_x(token);
@@ -193,13 +197,8 @@ template <class T, auto F> void release(CallContext &ctx) {
   auto token = std::uint32_t(ctx.x(0));
   auto value = resolve<T>(token);
   F(value);
-  std::lock_guard lock(state().mutex);
   // A failed host teardown leaves the object usable for a later retry.
-  if constexpr (std::is_same_v<T, abi::Mobile>) {
-    if (state().mobile != value)
-      tokens.erase(Token32<Handle<T>>{token});
-  } else if (!state().rings.contains(value))
-    tokens.erase(Token32<Handle<T>>{token});
+  if (!still_open(value)) tokens.erase(Token32<Handle<T>>{token});
 }
 void input_tracking(CallContext &ctx) {
   a32::ArgCursor32 c(ctx.cpu());
@@ -503,6 +502,9 @@ void vulkan_extensions(CallContext &ctx) {
   log::warn("vrapi", "{}: A32 Vulkan bridge unsupported", ctx.info().name);
   ctx.return_x(abi::unsupported);
 }
+// Records that cross as they are: no pointers, and the same offsets on ILP32.
+static_assert(sizeof(abi::SwapChainCreate) == 48 && offsetof(abi::SwapChainCreate, create_flags) == 32);
+static_assert(sizeof(abi::ColorDesc) == 8 && sizeof(abi::HandPose) == 480);
 } // namespace
 void register_a32_adapters() {
   auto add = [](const char *name, Handler h) {
@@ -537,6 +539,19 @@ void register_a32_adapters() {
   FORWARD(vrapi_GetTextureSwapChainLength);
   FORWARD(vrapi_GetTextureSwapChainHandle);
   FORWARD(vrapi_SetTextureSwapChainHandle);
+  FORWARD(vrapi_WaitFrame);
+  FORWARD(vrapi_BeginFrame);
+  FORWARD(vrapi_PollEvent);
+  FORWARD(vrapi_CreateTextureSwapChain2);
+  FORWARD(vrapi_CreateTextureSwapChain3);
+  FORWARD(vrapi_CreateTextureSwapChain4);
+  FORWARD(vrapi_GetTextureSwapChainSamplerState);
+  FORWARD(vrapi_SetTextureSwapChainSamplerState);
+  FORWARD(vrapi_GetHmdColorDesc);
+  FORWARD(vrapi_SetClientColorDesc);
+  FORWARD(vrapi_GetHandPose);
+  FORWARD(vrapi_GetHandSkeleton);
+  FORWARD(vrapi_GetHandMesh);
 #undef FORWARD
   add("vrapi_SetTrackingTransform", guarded<set_tracking_transform>);
   add("vrapi_Initialize", guarded<initialize>);

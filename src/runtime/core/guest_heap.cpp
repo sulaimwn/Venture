@@ -114,7 +114,8 @@ void select64() {
   });
 }
 namespace {
-constexpr std::uint64_t arena_size = 1ull << 30, segment_alignment = 64ull << 20;
+constexpr std::uint64_t largest_arena = 1ull << 30, smallest_arena = 256ull << 20, segment_alignment = 64ull << 20;
+std::atomic<std::uint64_t> arena_size{largest_arena};
 struct Arena {
   std::once_flag once;
   mi_arena_id_t id = 0;
@@ -122,11 +123,11 @@ struct Arena {
   // Only live allocation pages are accessible. Mimalloc can decommit empty
   // arena segments without notifying AddressSpace; advertising the whole arena
   // as RW would make a fault callback dereference an uncommitted page.
-  std::array<std::atomic<std::uint32_t>, arena_size / 4096> live{};
+  std::array<std::atomic<std::uint32_t>, largest_arena / 4096> live{};
   // One bit per 16-byte block start, set while that block is allocated. A
   // free takes the bit, so a second free of the same block (on any thread)
   // never reaches mimalloc. Untouched words stay uncommitted zero pages.
-  std::array<std::atomic<std::uint64_t>, arena_size / 16 / 64> blocks{};
+  std::array<std::atomic<std::uint64_t>, largest_arena / 16 / 64> blocks{};
 };
 Arena heap_arena;
 Arena& arena() { return heap_arena; }
@@ -142,15 +143,19 @@ mi_heap_t* current() {
   std::call_once(a.once, [&] {
     // Real private reservation inside the placeholder arena, initially
     // uncommitted. Mimalloc owns commit/decommit of its 4 KiB pages.
-    auto p = low32::allocate(arena_size, kProtNone, "[A32 mimalloc arena]", segment_alignment);
+    std::uint64_t size = arena_size;
+    auto p = low32::allocate(size, kProtNone, "[A32 mimalloc arena]", segment_alignment);
+    while (!p && size / 2 >= smallest_arena)
+      p = low32::allocate(size /= 2, kProtNone, "[A32 mimalloc arena]", segment_alignment);
     if (!p) throw std::bad_alloc();
-    if (!mi_manage_os_memory_ex(g2h(p), arena_size, false, false, true, -1, true, &a.id)) {
+    arena_size = size;
+    if (!mi_manage_os_memory_ex(g2h(p), size, false, false, true, -1, true, &a.id)) {
       low32::free(p);
       throw std::bad_alloc();
     }
     a.base.store(p, std::memory_order_release);
     low32::publish_heap(p);
-    log::info("memory", "A32 mimalloc exclusive arena [{:#x}, {:#x}), id {}", p, p + arena_size, a.id);
+    log::info("memory", "A32 mimalloc exclusive arena [{:#x}, {:#x}), id {}", p, p + size, a.id);
   });
   if (!heap.value) heap.value = mi_heap_new_in_arena(a.id);
   return heap.value;
@@ -160,7 +165,7 @@ void pages(const void* p, std::uint64_t n, bool add) {
   auto& a = arena();
   auto base = a.base.load(std::memory_order_acquire);
   auto begin = (h2g(p) - base) / 4096, end = (h2g(p) + n - 1 - base) / 4096;
-  if (h2g(p) < base || end >= a.live.size()) throw std::runtime_error("mimalloc escaped exclusive A32 arena");
+  if (h2g(p) < base || end >= arena_size / 4096) throw std::runtime_error("mimalloc escaped exclusive A32 arena");
   for (auto i = begin; i <= end; ++i) {
     if (add)
       a.live[i].fetch_add(1, std::memory_order_release);
@@ -312,6 +317,11 @@ DetachedThreadHeap detach_thread() { return DetachedThreadHeap(std::exchange(hea
 void release_thread() { auto retired = detach_thread(); }
 void prepare_thread() {
   if (!current()) throw std::bad_alloc();
+}
+void set_arena_size(std::uint64_t bytes) {
+  if (bytes < segment_alignment || bytes > largest_arena || (bytes & (bytes - 1)))
+    throw std::invalid_argument("A32 heap arena size");
+  arena_size = bytes;
 }
 bool contains(GuestAddr p) {
   auto base = arena().base.load(std::memory_order_acquire);

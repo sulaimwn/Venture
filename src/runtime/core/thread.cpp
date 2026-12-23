@@ -17,6 +17,7 @@
 #include "core/xr_call_trace.h"
 #include "core/thread_api.h"
 #include "core/address_space.h"
+#include "core/low_address_space.h"
 #include "core/memory_metadata.h"
 #include "core/error.h"
 #include "core/hle.h"
@@ -262,7 +263,7 @@ GuestCallResult GuestThread::call(GuestAddr fn, const GuestCallArgs& args) {
 // Android, when the words it pushes are writable guest memory.
 static void app_stack_bounds(GuestAddr sp, std::uint64_t bytes, GuestAddr& base, std::uint64_t& size) {
   const auto need = bytes + 16;
-  if (sp < need || !platform::memory_accessible(sp - need, need, true)) return;
+  if (sp < need || !low32::writable(sp - need, need)) return;
   base = sp - need;
   size = need;
 }

@@ -194,7 +194,7 @@ if(NOT TARGET zlibstatic)
   set_target_properties(zlib PROPERTIES EXCLUDE_FROM_ALL TRUE)
 endif()
 
-if(VENTURE_BUILD_RUNTIME)
+if(VENTURE_BUILD_RUNTIME OR VENTURE_ANDROID_TRANSLATOR)
   # Dynarmic consumes Boost headers only. Keep their source immutable too.
   FetchContent_Declare(boost_headers
     URL https://archives.boost.io/release/1.87.0/source/boost_1_87_0.tar.gz

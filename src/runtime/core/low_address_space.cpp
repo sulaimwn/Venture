@@ -534,6 +534,9 @@ bool query(GuestAddr p, std::uint64_t n, std::uint32_t prot) noexcept {
   if ((prot & kProtWrite) && !accessible(p, n, true)) return false;
   return true;
 }
+bool writable(GuestAddr p, std::uint64_t n) {
+  return (active() && accessible(p, n, true)) || platform::memory_accessible(p, n, true);
+}
 bool covered(GuestAddr p, std::uint64_t n) {
   auto& s = state();
   profile::TimedLock lock(s.mutex);

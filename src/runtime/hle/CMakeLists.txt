@@ -15,6 +15,10 @@ FetchContent_MakeAvailable(mimalloc)
 target_compile_definitions(mimalloc-static PRIVATE MI_SEGMENT_SHIFT=22)
 # zlib comes from cmake/Dependencies.cmake.
 target_compile_definitions(zlibstatic PUBLIC _FILE_OFFSET_BITS=64 _LARGEFILE64_SOURCE=1)
+if(ANDROID)
+  # bionic has the off64_t API but not glibc's _LFS64_LARGEFILE that zconf.h looks for.
+  target_compile_definitions(zlibstatic PUBLIC Z_LARGE64=1)
+endif()
 if(WIN32)
   # zconf.h otherwise uses 32-bit MinGW off_t for its nominal 64-bit API.
   target_compile_definitions(zlibstatic PUBLIC z_off_t=__INT64_TYPE__ Z_LARGE64=1)

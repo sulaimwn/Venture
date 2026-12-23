@@ -1,5 +1,6 @@
 #include "hle/libz/a32.h"
 #include "hle/libc/libc_a.h"
+#include "core/low_address_space.h"
 #include "core/token32.h"
 #include "core/error.h"
 #include "platform/memory.h"
@@ -49,7 +50,7 @@ void output(const Stream& s, WireStream& w) {
   w.data_type = h.data_type; w.adler = static_cast<std::uint32_t>(h.adler); w.reserved = static_cast<std::uint32_t>(h.reserved);
 }
 WireStream read(GuestAddr address) {
-  if (!platform::memory_accessible(address, sizeof(WireStream), true)) throw a32::AbiError{err::kEFAULT};
+  if (!low32::writable(address, sizeof(WireStream))) throw a32::AbiError{err::kEFAULT};
   WireStream wire;
   a32::read_bytes(address, &wire, sizeof(wire));
   return wire;

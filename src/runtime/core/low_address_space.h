@@ -27,6 +27,9 @@ bool find(GuestAddr, MemoryRegion*);
 bool accessible(GuestAddr, std::uint64_t, bool);
 bool grow_stack(GuestAddr, std::uint32_t access, std::uint64_t stack_limit);
 bool query(GuestAddr, std::uint64_t, std::uint32_t prot) noexcept;
+// Whether the host can store there: the guest's own live pages, found without a
+// system call, else whatever the OS says (platform::memory_accessible).
+bool writable(GuestAddr, std::uint64_t);
 bool executable(GuestAddr);
 bool covered(GuestAddr, std::uint64_t);
 void for_each(const std::function<void(const MemoryRegion&)>&);

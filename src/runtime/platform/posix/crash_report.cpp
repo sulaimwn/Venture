@@ -11,7 +11,11 @@
 #include <cstdint>
 #include <iterator>
 #include <dlfcn.h>
+#ifdef __ANDROID__
+#include <unwind.h>
+#else
 #include <execinfo.h>
+#endif
 #include <sys/syscall.h>
 #include <unistd.h>
 #include <ucontext.h>
@@ -23,6 +27,19 @@ struct sigaction previous[std::size(signals)]{};
 thread_local char alternate_stack[65536];
 std::atomic_flag reporting = ATOMIC_FLAG_INIT;
 
+#ifdef __ANDROID__
+// bionic has backtrace() only from API 33.
+int backtrace(void** frames, int size) {
+  struct Walk { void** frames; int size, count; } walk{frames, size, 0};
+  _Unwind_Backtrace([](_Unwind_Context* context, void* data) {
+    auto& w = *static_cast<Walk*>(data);
+    if (w.count == w.size) return _URC_END_OF_STACK;
+    if (const auto pc = _Unwind_GetIP(context)) w.frames[w.count++] = reinterpret_cast<void*>(pc);
+    return _URC_NO_REASON;
+  }, &walk);
+  return walk.count;
+}
+#endif
 void location(void* address, char* output, std::size_t size) {
   Dl_info module{};
   const char* name = "unknown";
