@@ -173,11 +173,41 @@ void register_vrapi() {
   // What the arm64 library refuses as well: Android surfaces, the system's UI
   // and boundary, and Vulkan, whose handles have no 32-bit names here.
   for (auto name : {"vrapi_CreateAndroidSurfaceSwapChain", "vrapi_CreateAndroidSurfaceSwapChain3",
-                    "vrapi_GetTextureSwapChainAndroidSurface", "vrapi_ShowSystemUI"})
+                    "vrapi_CreateAndroidSurfaceSwapChain2", "vrapi_GetTextureSwapChainAndroidSurface", "vrapi_ShowSystemUI",
+                    "vrapi_GetSystemPropertyString", "vrapi_RecenterInputPose", "vrapi_ReturnToHome", "vrapi_DestroySystemVulkan"})
     add(*lib, name, [](CallContext& c) { c.return_x(0); });
   for (auto name : {"vrapi_GetBoundaryVisible", "vrapi_RequestBoundaryVisible", "vrapi_CreateSystemVulkan",
                     "vrapi_GetTextureSwapChainBufferVulkan", "vrapi_GetTextureSwapChainBufferFoveationVulkan"})
     add(*lib, name, [](CallContext& c) { c.return_x(static_cast<std::uint32_t>(abi::unsupported)); });
+  // Later additions, which the arm64 library refuses, too. The linker starts the game's own copy
+  // of the library for any name that is missing here, and that looks for a headset's driver.
+  for (auto name : {
+           "vrapi_AnchorKeyboardOverlay", "vrapi_BeginCaptureSection", "vrapi_BodyConfigBodyTracking",
+           "vrapi_BodyConfigHandTracking", "vrapi_BodyGetPose", "vrapi_BodyGetSkeleton", "vrapi_BodyGetState",
+           "vrapi_BodyOverridePoseInputs", "vrapi_BodyRequestCalibration", "vrapi_BodySetOffsetPoseInputs",
+           "vrapi_CaptureScalar", "vrapi_CloseKeyboardOverlay", "vrapi_CreateTextureSwapChainCrossProcess",
+           "vrapi_EndCaptureSection", "vrapi_EnumerateSupportedTrackedObjectTypes",
+           "vrapi_EnumerateSupportedTrackedObjectTypes_V1", "vrapi_GetBodyPose", "vrapi_GetBodySkeleton",
+           "vrapi_GetCurrentInputState2", "vrapi_GetFrameMetric", "vrapi_GetMeshForHand",
+           "vrapi_GetPredictedTracking3", "vrapi_GetSkeletonForHand", "vrapi_GetSystemPropertyInt64Array",
+           "vrapi_HandGetMesh", "vrapi_HandGetPose", "vrapi_HandGetSkeleton", "vrapi_SendTrexTestCommand",
+           "vrapi_SetAADTLutData", "vrapi_SetAndroidSurfaceParameters", "vrapi_SetHapticVibrationBufferChannel",
+           "vrapi_ShowKeyboardOverlay", "vrapi_ShowSystemUIWithExtra", "vrapi_StartTrackingObjectType",
+           "vrapi_StartTrackingObjectType_V1", "vrapi_StopTrackingObjectType", "vrapi_StopTrackingObjectType_V1",
+           "vrapi_SubmitFrame2_temp", "vrapi_UpdateFoveation", "vrapi_UpdateHmdInfo",
+           "vrapi_temp_CreateSpatialAnchorSpace", "vrapi_temp_DestroySpace", "vrapi_temp_EraseSpace",
+           "vrapi_temp_GetSpaceType", "vrapi_temp_GetSpaceUuid", "vrapi_temp_LoadSpace", "vrapi_temp_LocalizeSpace",
+           "vrapi_temp_LocateSpace", "vrapi_temp_QuerySpaces", "vrapi_temp_SaveSpace"})
+    add(*lib, name, [](CallContext& c) { c.return_x(static_cast<std::uint32_t>(abi::unsupported)); });
+  add(*lib, "vrapi_GetTrackingSpace", [](CallContext& c) {
+    static const auto core = reinterpret_cast<std::int32_t (*)(Mobile*)>(symbol("vrapi_GetTrackingSpace"));
+    c.return_x(static_cast<std::uint32_t>(core(nullptr)));
+  });
+  add(*lib, "vrapi_ShowFatalError", [](CallContext& c) {
+    const auto text = [](std::uint64_t p) { return p ? std::string(g2h<const char>(p)) : std::string(); };
+    log::error("vrapi", "The game gives up: {}: {}", text(c.x(1)), text(c.x(2)));
+    c.return_x(0);
+  });
   for (auto name : {
            "vrapi_Initialize", "vrapi_EnterVrMode", "vrapi_LeaveVrMode", "vrapi_GetPredictedDisplayTime",
            "vrapi_GetPredictedTracking", "vrapi_GetPredictedTracking2", "vrapi_WaitFrame", "vrapi_BeginFrame",

@@ -5,9 +5,13 @@
 
 #include <map>
 #include <mutex>
+#include <span>
+#include <string>
+#include <utility>
 
 #include "android_translator/host.h"
 #include "common/log.h"
+#include "core/guest_storage.h"
 #include "java/internal.h"
 #include "java/jni32.h"
 
@@ -126,7 +130,16 @@ void register_android() {
   for (auto name : {"ASensorEventQueue_enableSensor", "ASensorEventQueue_disableSensor", "ASensorEventQueue_setEventRate"})
     add(*lib, name, refused);
   Linker::get().register_hle_library(std::move(lib));
-  // OVRPlugin links against it and imports nothing from it.
-  Linker::get().register_hle_library(std::make_shared<HleLibrary>("libmediandk.so"));
+  // Meta's plugin records videos with it when it is asked to. Its Unreal form of 2018 takes some
+  // of the keys as data, which has to be there when it loads: pointers to their names.
+  auto media = std::make_shared<HleLibrary>("libmediandk.so");
+  constexpr std::pair<const char*, const char*> keys[]{
+#include "android_translator/media_keys.inc"
+  };
+  for (const auto& [symbol, value] : keys) {
+    const auto text = h2g32(low_string(value));
+    media->add_data(std::string("AMEDIAFORMAT_KEY_") + symbol, low_data(std::as_bytes(std::span(&text, 1))));
+  }
+  Linker::get().register_hle_library(std::move(media));
 }
 }  // namespace venture::a32_host
