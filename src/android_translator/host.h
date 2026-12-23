@@ -20,7 +20,7 @@ void register_android();   // libandroid.so and the empty libraries games only l
 void register_vrapi();     // libvrapi.so, on the arm64 libvrapi.so beside this library
 void register_openxr();    // libopenxr_loader.so, likewise
 void register_avatars();   // libovravatarloader.so, which finds no avatars
-void register_native_activity(HleLibrary&);  // libandroid.so's share in a NativeActivity: its assets, queues and events
+void register_native_activity(HleLibrary&);  // the rest of libandroid.so: loopers, assets, input, NativeActivity
 
 // Enters a loaded library as Android's NativeActivity does; `activity` is Android's record of it.
 void create_native_activity(const char* library, void* activity, const void* saved, std::size_t size);
@@ -29,7 +29,7 @@ _jobject* activity_object(void* activity);
 
 // 32-bit names for the device's 64-bit objects. An object keeps its name for
 // the life of the process: a stale one is as harmful as a stale pointer is.
-enum class Kind { window, looper, queue, event };
+enum class Kind { window };
 std::uint32_t name_object(Kind, void*);
 void* named_object(Kind, std::uint32_t);
 

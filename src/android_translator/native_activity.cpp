@@ -3,13 +3,13 @@
 // enters those by ANativeActivity_onCreate, which the stand-in (stub.c) passes
 // on to here. The game's code gets 32-bit copies of Android's two records, and
 // what Android calls afterwards goes to the functions the game put into its
-// copy. Loopers, queues, events and windows are the phone's own, by 32-bit
-// names; assets and the configuration are the desktop runtime's.
+// copy. Windows are the phone's own, by 32-bit names. Loopers, queues, assets and
+// the configuration are the desktop runtime's: only its loopers know the file
+// numbers that 32-bit code has. The phone's input is copied into its queue.
 #include "android/errors.h"  // first: its names are macros in the system's headers
 
 #include <jni.h>
 
-#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -17,9 +17,10 @@
 #include <mutex>
 #include <stdexcept>
 #include <string>
-#include <utility>
 
 #include "android/framework_bridge.h"
+#include "android/handles32.h"
+#include "android/input.h"
 #include "android/package_assets.h"
 #include "android_translator/host.h"
 #include "common/log.h"
@@ -78,49 +79,33 @@ void ANativeActivity_setWindowFormat(ANativeActivity*, int32_t);
 void ANativeActivity_setWindowFlags(ANativeActivity*, uint32_t, uint32_t);
 void ANativeActivity_showSoftInput(ANativeActivity*, uint32_t);
 void ANativeActivity_hideSoftInput(ANativeActivity*, uint32_t);
-int ALooper_addFd(ALooper*, int, int, int, LooperCallback, void*);
-int ALooper_removeFd(ALooper*, int);
+ALooper* ALooper_forThread();
 void AInputQueue_attachLooper(AInputQueue*, ALooper*, int, LooperCallback, void*);
 void AInputQueue_detachLooper(AInputQueue*);
-int32_t AInputQueue_hasEvents(AInputQueue*);
 int32_t AInputQueue_getEvent(AInputQueue*, AInputEvent**);
 bool AInputQueue_preDispatchEvent(AInputQueue*, AInputEvent*);
 void AInputQueue_finishEvent(AInputQueue*, AInputEvent*, int);
-#define WHOLE(name) int32_t name(const AInputEvent*);
-#define WHOLE_OF(name) int32_t name(const AInputEvent*, size_t);
-#define PART(name) float name(const AInputEvent*);
-#define PART_OF(name) float name(const AInputEvent*, size_t);
-#define PART_BEFORE(name) float name(const AInputEvent*, size_t, size_t);
-#define MOMENT(name) int64_t name(const AInputEvent*);
-#define EVENTS                                                                                       \
-  WHOLE(AInputEvent_getType) WHOLE(AInputEvent_getDeviceId) WHOLE(AInputEvent_getSource)             \
-  WHOLE(AKeyEvent_getAction) WHOLE(AKeyEvent_getFlags) WHOLE(AKeyEvent_getKeyCode)                   \
-  WHOLE(AKeyEvent_getScanCode) WHOLE(AKeyEvent_getMetaState) WHOLE(AKeyEvent_getRepeatCount)         \
-  WHOLE(AMotionEvent_getAction) WHOLE(AMotionEvent_getFlags) WHOLE(AMotionEvent_getMetaState)        \
-  WHOLE(AMotionEvent_getButtonState) WHOLE(AMotionEvent_getEdgeFlags)                                \
-  WHOLE_OF(AMotionEvent_getPointerId) WHOLE_OF(AMotionEvent_getToolType)                             \
-  PART(AMotionEvent_getXOffset) PART(AMotionEvent_getYOffset)                                        \
-  PART(AMotionEvent_getXPrecision) PART(AMotionEvent_getYPrecision)                                  \
-  PART_OF(AMotionEvent_getRawX) PART_OF(AMotionEvent_getRawY) PART_OF(AMotionEvent_getX)             \
-  PART_OF(AMotionEvent_getY) PART_OF(AMotionEvent_getPressure) PART_OF(AMotionEvent_getSize)         \
-  PART_OF(AMotionEvent_getTouchMajor) PART_OF(AMotionEvent_getTouchMinor)                            \
-  PART_OF(AMotionEvent_getToolMajor) PART_OF(AMotionEvent_getToolMinor)                              \
-  PART_OF(AMotionEvent_getOrientation)                                                               \
-  PART_BEFORE(AMotionEvent_getHistoricalX) PART_BEFORE(AMotionEvent_getHistoricalY)                  \
-  PART_BEFORE(AMotionEvent_getHistoricalPressure)                                                    \
-  MOMENT(AKeyEvent_getDownTime) MOMENT(AKeyEvent_getEventTime)                                       \
-  MOMENT(AMotionEvent_getDownTime) MOMENT(AMotionEvent_getEventTime)
-EVENTS
-#undef WHOLE
-#undef WHOLE_OF
-#undef PART
-#undef PART_OF
-#undef PART_BEFORE
-#undef MOMENT
+int32_t AInputEvent_getType(const AInputEvent*);
+int32_t AInputEvent_getDeviceId(const AInputEvent*);
+int32_t AInputEvent_getSource(const AInputEvent*);
+int32_t AKeyEvent_getAction(const AInputEvent*);
+int32_t AKeyEvent_getFlags(const AInputEvent*);
+int32_t AKeyEvent_getKeyCode(const AInputEvent*);
+int32_t AKeyEvent_getScanCode(const AInputEvent*);
+int32_t AKeyEvent_getMetaState(const AInputEvent*);
+int32_t AKeyEvent_getRepeatCount(const AInputEvent*);
+int64_t AKeyEvent_getDownTime(const AInputEvent*);
+int64_t AKeyEvent_getEventTime(const AInputEvent*);
+int32_t AMotionEvent_getAction(const AInputEvent*);
+int32_t AMotionEvent_getFlags(const AInputEvent*);
+int32_t AMotionEvent_getMetaState(const AInputEvent*);
+int32_t AMotionEvent_getButtonState(const AInputEvent*);
+int64_t AMotionEvent_getDownTime(const AInputEvent*);
+int64_t AMotionEvent_getEventTime(const AInputEvent*);
 size_t AMotionEvent_getPointerCount(const AInputEvent*);
-size_t AMotionEvent_getHistorySize(const AInputEvent*);
+int32_t AMotionEvent_getPointerId(const AInputEvent*, size_t);
+int32_t AMotionEvent_getToolType(const AInputEvent*, size_t);
 float AMotionEvent_getAxisValue(const AInputEvent*, int32_t, size_t);
-float AMotionEvent_getHistoricalAxisValue(const AInputEvent*, int32_t, size_t, size_t);
 }
 
 namespace venture::a32_host {
@@ -171,8 +156,61 @@ template <Slot slot> void plain(ANativeActivity* activity) { enter(activity, slo
 template <Slot slot> void with_window(ANativeActivity* activity, ANativeWindow* window) {
   enter(activity, slot, {name_object(Kind::window, window)});
 }
-template <Slot slot> void with_queue(ANativeActivity* activity, AInputQueue* queue) {
-  enter(activity, slot, {name_object(Kind::queue, queue)});
+
+// The phone's queue and the game's. Events are answered at once as not handled, so that Android
+// does with Back what it does for any program; the game gets a copy.
+struct Queue { AInputQueue* phone; android::InputQueue* game; };
+android::InputEvent copy(const AInputEvent* event) {
+  android::InputEvent out;
+  out.type = AInputEvent_getType(event);
+  out.device_id = AInputEvent_getDeviceId(event);
+  out.source = AInputEvent_getSource(event);
+  if (out.type == 1) {
+    out.action = AKeyEvent_getAction(event), out.flags = AKeyEvent_getFlags(event);
+    out.key_code = AKeyEvent_getKeyCode(event), out.scan_code = AKeyEvent_getScanCode(event);
+    out.meta_state = AKeyEvent_getMetaState(event), out.repeat_count = AKeyEvent_getRepeatCount(event);
+    out.down_time = AKeyEvent_getDownTime(event), out.event_time = AKeyEvent_getEventTime(event);
+  } else if (out.type == 2) {
+    out.action = AMotionEvent_getAction(event), out.flags = AMotionEvent_getFlags(event);
+    out.meta_state = AMotionEvent_getMetaState(event), out.button_state = AMotionEvent_getButtonState(event);
+    out.down_time = AMotionEvent_getDownTime(event), out.event_time = AMotionEvent_getEventTime(event);
+    out.pointers.resize(AMotionEvent_getPointerCount(event));
+    for (std::size_t i = 0; i < out.pointers.size(); ++i) {
+      out.pointers[i].id = AMotionEvent_getPointerId(event, i), out.pointers[i].tool_type = AMotionEvent_getToolType(event, i);
+      for (int axis = 0; axis < 48; ++axis) out.pointers[i].axes[axis] = AMotionEvent_getAxisValue(event, axis, i);
+    }
+  }
+  return out;
+}
+int pump(int, int, void* about) {
+  const auto& queue = *static_cast<const Queue*>(about);
+  for (AInputEvent* event = nullptr; AInputQueue_getEvent(queue.phone, &event) >= 0;) {
+    if (AInputQueue_preDispatchEvent(queue.phone, event)) continue;
+    try {
+      android::enqueue_input(queue.game, copy(event));
+    } catch (const std::exception& e) {
+      log::warn("activity", "an input event is lost: {}", e.what());
+    }
+    AInputQueue_finishEvent(queue.phone, event, 0);
+  }
+  return 1;
+}
+std::map<ANativeActivity*, Queue> queues;  // of Android's thread for the screen alone
+std::uint32_t name(android::InputQueue* queue) {
+  return static_cast<std::uint32_t>(android::handles32::encode(h2g(queue), "AInputQueue"));
+}
+void queue_created(ANativeActivity* activity, AInputQueue* phone) {
+  auto& queue = queues[activity] = {phone, android::create_input_queue()};
+  AInputQueue_attachLooper(phone, ALooper_forThread(), 0, pump, &queue);
+  enter(activity, kQueueCreated, {name(queue.game)});
+}
+void queue_destroyed(ANativeActivity* activity, AInputQueue* phone) {
+  AInputQueue_detachLooper(phone);
+  const auto found = queues.find(activity);
+  if (found == queues.end()) return;
+  enter(activity, kQueueDestroyed, {name(found->second.game)});
+  android::destroy_input_queue(found->second.game);
+  queues.erase(found);
 }
 void with_focus(ANativeActivity* activity, int focused) { enter(activity, kWindowFocusChanged, {std::uint32_t(focused)}); }
 void with_rect(ANativeActivity* activity, const ARect* rect) {
@@ -203,43 +241,10 @@ void destroyed(ANativeActivity* activity) {
   activities.erase(static_cast<std::uint32_t>(reinterpret_cast<std::uintptr_t>(activity->instance)));
 }
 
-// The words of a call in their order, also those on the stack.
-struct Words {
-  explicit Words(CallContext& c) : cursor(c.cpu()) {}
-  std::uint32_t next() { return static_cast<std::uint32_t>(cursor.next({hle::a32::Kind::U32})); }
-  int number() { return static_cast<int>(next()); }
-  template <class T> T* object(Kind kind) { return static_cast<T*>(named_object(kind, next())); }
-  hle::a32::ArgCursor32 cursor;
-};
-void give(CallContext& c, std::int32_t value) { c.return_x(static_cast<std::uint32_t>(value)); }
-void give(CallContext& c, float value) {
-  hle::a32::ResultWriter32(c.cpu()).scalar({hle::a32::Kind::F32}, std::bit_cast<std::uint32_t>(value));
-}
-void give(CallContext& c, std::int64_t value) {
-  hle::a32::ResultWriter32(c.cpu()).scalar({hle::a32::Kind::I64}, static_cast<std::uint64_t>(value));
-}
-AInputEvent* event(CallContext& c) { return static_cast<AInputEvent*>(named_object(Kind::event, c.x(0))); }
 ANativeActivity* activity(CallContext& c) {
   std::lock_guard lock(activities_mutex);
   const auto it = activities.find(static_cast<std::uint32_t>(c.x(0)));
   return it != activities.end() ? it->second : nullptr;
-}
-
-// A function of the game that a looper calls, with what it is told.
-struct Watch { std::uint32_t function, data; };
-int called(int fd, int events, void* about) {
-  const auto& watch = *static_cast<const Watch*>(about);
-  hle::a32::CallBuilder32 words;
-  words.value(fd).value(events).pointer(watch.data);
-  return static_cast<int>(GuestThread::adopt_current().call32(watch.function, words).x0);
-}
-// What Android keeps for a looper's entry: the game's own word, or its function and that.
-std::pair<LooperCallback, void*> watch(std::uint32_t function, std::uint32_t data) {
-  if (!function) return {nullptr, reinterpret_cast<void*>(static_cast<std::uintptr_t>(data))};
-  static std::mutex mutex;
-  static std::map<std::pair<std::uint32_t, std::uint32_t>, Watch> watches;  // few, and kept: nobody says when one is done
-  std::lock_guard lock(mutex);
-  return {called, &watches.try_emplace({function, data}, Watch{function, data}).first->second};
 }
 
 void open_assets() {
@@ -254,77 +259,12 @@ void open_assets() {
 void register_native_activity(HleLibrary& lib) {
   hle::android_hle::register_assets(lib);
   hle::android_hle::register_configuration(lib);
+  hle::android_hle::register_looper(lib);
+  hle::android_hle::register_input(lib);
   add(lib, "AAssetManager_fromJava", [](CallContext& c) {
     open_assets();
     c.return_x(c.x(1) ? android::package_asset_manager() : 0);
   });
-
-  add(lib, "ALooper_addFd", [](CallContext& c) {
-    Words words(c);
-    auto* const looper = words.object<ALooper>(Kind::looper);
-    const int fd = words.number(), ident = words.number(), events = words.number();
-    const auto function = words.next();
-    const auto [callback, data] = watch(function, words.next());
-    give(c, looper ? ALooper_addFd(looper, fd, ident, events, callback, data) : -1);
-  });
-  add(lib, "ALooper_removeFd", [](CallContext& c) {
-    Words words(c);
-    auto* const looper = words.object<ALooper>(Kind::looper);
-    give(c, looper ? ALooper_removeFd(looper, words.number()) : -1);
-  });
-
-  add(lib, "AInputQueue_attachLooper", [](CallContext& c) {
-    Words words(c);
-    auto* const queue = words.object<AInputQueue>(Kind::queue);
-    auto* const looper = words.object<ALooper>(Kind::looper);
-    const int ident = words.number();
-    const auto function = words.next();
-    const auto [callback, data] = watch(function, words.next());
-    if (queue && looper) AInputQueue_attachLooper(queue, looper, ident, callback, data);
-  });
-  add(lib, "AInputQueue_detachLooper", [](CallContext& c) {
-    if (auto* queue = Words(c).object<AInputQueue>(Kind::queue)) AInputQueue_detachLooper(queue);
-  });
-  add(lib, "AInputQueue_hasEvents", [](CallContext& c) {
-    auto* const queue = Words(c).object<AInputQueue>(Kind::queue);
-    give(c, queue ? AInputQueue_hasEvents(queue) : -1);
-  });
-  add(lib, "AInputQueue_getEvent", [](CallContext& c) {
-    Words words(c);
-    auto* const queue = words.object<AInputQueue>(Kind::queue);
-    const auto place = words.next();
-    AInputEvent* next = nullptr;
-    const auto result = queue ? AInputQueue_getEvent(queue, &next) : -1;
-    const auto name = result >= 0 ? name_object(Kind::event, next) : 0;
-    if (place) hle::a32::write_bytes(place, &name, 4);
-    give(c, result);
-  });
-  add(lib, "AInputQueue_preDispatchEvent", [](CallContext& c) {
-    Words words(c);
-    auto* const queue = words.object<AInputQueue>(Kind::queue);
-    auto* const next = words.object<AInputEvent>(Kind::event);
-    give(c, std::int32_t(queue && next && AInputQueue_preDispatchEvent(queue, next)));
-  });
-  add(lib, "AInputQueue_finishEvent", [](CallContext& c) {
-    Words words(c);
-    auto* const queue = words.object<AInputQueue>(Kind::queue);
-    auto* const next = words.object<AInputEvent>(Kind::event);
-    if (queue && next) AInputQueue_finishEvent(queue, next, words.number());
-  });
-
-#define ONE(name, ...) add(lib, #name, [](CallContext& c) { auto* e = event(c); give(c, e ? name(__VA_ARGS__) : decltype(name(__VA_ARGS__)){}); });
-#define WHOLE(name) ONE(name, e)
-#define WHOLE_OF(name) ONE(name, e, c.x(1))
-#define PART(name) ONE(name, e)
-#define PART_OF(name) ONE(name, e, c.x(1))
-#define PART_BEFORE(name) ONE(name, e, c.x(1), c.x(2))
-#define MOMENT(name) ONE(name, e)
-  EVENTS
-  ONE(AMotionEvent_getAxisValue, e, static_cast<int32_t>(c.x(1)), c.x(2))
-  ONE(AMotionEvent_getHistoricalAxisValue, e, static_cast<int32_t>(c.x(1)), c.x(2), c.x(3))
-#undef ONE
-  add(lib, "AMotionEvent_getPointerCount", [](CallContext& c) { auto* e = event(c); c.return_x(e ? AMotionEvent_getPointerCount(e) : 0); });
-  add(lib, "AMotionEvent_getHistorySize", [](CallContext& c) { auto* e = event(c); c.return_x(e ? AMotionEvent_getHistorySize(e) : 0); });
 
   add(lib, "ANativeActivity_finish", [](CallContext& c) { if (auto* a = activity(c)) ANativeActivity_finish(a); });
   add(lib, "ANativeActivity_setWindowFormat", [](CallContext& c) {
@@ -363,7 +303,7 @@ void create_native_activity(const char* library, void* made, const void* saved, 
       text(activity->obbPath)};
   *activity->callbacks = {plain<kStart>, plain<kResume>, save, plain<kPause>, plain<kStop>, destroyed, with_focus,
                           with_window<kWindowCreated>, with_window<kWindowResized>, with_window<kWindowRedrawNeeded>,
-                          with_window<kWindowDestroyed>, with_queue<kQueueCreated>, with_queue<kQueueDestroyed>, with_rect,
+                          with_window<kWindowDestroyed>, queue_created, queue_destroyed, with_rect,
                           plain<kConfigurationChanged>, plain<kLowMemory>};
   activity->instance = reinterpret_cast<void*>(static_cast<std::uintptr_t>(memory));
   {

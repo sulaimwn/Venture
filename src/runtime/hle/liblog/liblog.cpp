@@ -26,7 +26,13 @@ struct LogMessage {
   const char* message;
 };
 static_assert(sizeof(LogMessage) == 48);
+// VENTURE_GUEST_LOG=1: also what a game logs below INFO, where Unreal puts all it says.
+bool everything() {
+  static const bool on = environment::getenv("VENTURE_GUEST_LOG") != nullptr;
+  return on;
+}
 log::Level level(int p) {
+  if (p < 4 && everything()) return log::Level::info;
   return p <= 2   ? log::Level::trace
          : p == 3 ? log::Level::debug
          : p == 4 ? log::Level::info
@@ -34,6 +40,7 @@ log::Level level(int p) {
                   : log::Level::error;
 }
 int is_loggable(int priority, const char*, int default_priority) {
+  if (everything()) return priority < 8;
   auto minimum = minimum_priority.load();
   return priority >= (minimum == 1 ? default_priority : minimum) && priority < 8;
 }

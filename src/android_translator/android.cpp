@@ -16,10 +16,9 @@
 #include "java/internal.h"
 #include "java/jni32.h"
 
-// The NDK's <android/looper.h> and <android/native_window_jni.h>: the runtime's
-// own android/ folder hides those headers here.
+// The NDK's <android/native_window_jni.h>: the runtime's own android/ folder hides
+// that header here.
 extern "C" {
-struct ALooper;
 struct ANativeWindow;
 ANativeWindow* ANativeWindow_fromSurface(JNIEnv*, jobject);
 void ANativeWindow_acquire(ANativeWindow*);
@@ -28,14 +27,7 @@ int32_t ANativeWindow_getWidth(ANativeWindow*);
 int32_t ANativeWindow_getHeight(ANativeWindow*);
 int32_t ANativeWindow_getFormat(ANativeWindow*);
 int32_t ANativeWindow_setBuffersGeometry(ANativeWindow*, int32_t, int32_t, int32_t);
-ALooper* ALooper_prepare(int);
-ALooper* ALooper_forThread();
-void ALooper_acquire(ALooper*);
-void ALooper_release(ALooper*);
-void ALooper_wake(ALooper*);
-int ALooper_pollOnce(int, int*, int*, void**);
 }
-constexpr int ALOOPER_POLL_CALLBACK = -2;
 
 namespace venture::a32_host {
 namespace {
@@ -45,7 +37,6 @@ std::map<std::uint32_t, std::pair<Kind, void*>> objects;
 
 using hle::CallContext;
 ANativeWindow* window(CallContext& c) { return static_cast<ANativeWindow*>(named_object(Kind::window, c.x(0))); }
-ALooper* looper(CallContext& c) { return static_cast<ALooper*>(named_object(Kind::looper, c.x(0))); }
 void give(CallContext& c, std::int32_t value) { c.return_x(static_cast<std::uint32_t>(value)); }
 
 void from_surface(CallContext& c) {
@@ -53,16 +44,6 @@ void from_surface(CallContext& c) {
   auto* surface = java::jni32::object(static_cast<std::uint32_t>(c.x(1)));
   auto* out = surface ? ANativeWindow_fromSurface(java::env_no_attach(), surface) : nullptr;
   c.return_x(name_object(Kind::window, out));
-}
-void poll_all(CallContext& c) {
-  int fd = -1, events = 0;
-  void* data = nullptr;
-  const int result = ALooper_pollOnce(static_cast<int>(c.x(0)), &fd, &events, &data);
-  const std::int32_t words[]{fd, events, static_cast<std::int32_t>(h2g(data))};
-  if (result >= 0)
-    for (int i = 0; i < 3; ++i)
-      if (c.x(1 + i)) hle::a32::write_bytes(c.x(1 + i), &words[i], 4);
-  give(c, result);
 }
 constexpr std::uint32_t sensor_manager = 0x53454e53, sensor_queue = 0x51554555;  // opaque, never dereferenced
 void nothing(CallContext& c) { c.return_x(0); }
@@ -102,20 +83,6 @@ void register_android() {
     auto* w = window(c);
     give(c, w ? ANativeWindow_setBuffersGeometry(w, static_cast<std::int32_t>(c.x(1)), static_cast<std::int32_t>(c.x(2)),
                                                  static_cast<std::int32_t>(c.x(3))) : -22);
-  });
-  add(*lib, "ALooper_prepare", [](CallContext& c) { c.return_x(name_object(Kind::looper, ALooper_prepare(static_cast<int>(c.x(0))))); });
-  add(*lib, "ALooper_forThread", [](CallContext& c) { c.return_x(name_object(Kind::looper, ALooper_forThread())); });
-  add(*lib, "ALooper_acquire", [](CallContext& c) { if (auto* l = looper(c)) ALooper_acquire(l); });
-  add(*lib, "ALooper_release", [](CallContext& c) { if (auto* l = looper(c)) ALooper_release(l); });
-  add(*lib, "ALooper_wake", [](CallContext& c) { if (auto* l = looper(c)) ALooper_wake(l); });
-  add(*lib, "ALooper_pollOnce", poll_all);
-  add(*lib, "ALooper_pollAll", [](CallContext& c) {
-    // As ALooper_pollAll, which API 34 marks unavailable: again after a callback.
-    const auto timeout = c.x(0);
-    do {
-      poll_all(c);
-      if (static_cast<std::int32_t>(timeout) >= 0) break;
-    } while (static_cast<std::int32_t>(c.x(0)) == ALOOPER_POLL_CALLBACK && (c.return_x(timeout), true));
   });
   register_native_activity(*lib);
   add(*lib, "ASensorManager_getInstance", [](CallContext& c) { c.return_x(sensor_manager); });
