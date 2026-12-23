@@ -42,15 +42,35 @@ jobs:
           cmake -S . -B made -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/android-arm64.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
             -DVENTURE_ANDROID_ABI=${{ matrix.abi }} -DVENTURE_ANDROID_API=${{ matrix.api }} \
             -DVENTURE_BUILD_LAUNCHER=OFF -DVENTURE_BUILD_RUNTIME=OFF -DVENTURE_BUILD_TESTS=OFF \
-            -DVENTURE_ANDROID_TRANSLATOR=ON -DVENTURE_ANDROID_GAME_LIBRARIES=ON -DFETCHCONTENT_UPDATES_DISCONNECTED=ON \
+            -DVENTURE_ANDROID_TRANSLATOR=ON -DVENTURE_ANDROID_GAME_LIBRARIES=ON -DVENTURE_ANDROID_STATIC_TESTS=ON \
+            -DFETCHCONTENT_UPDATES_DISCONNECTED=ON \
             -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
             -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$PWD/cmake/FetchCache.cmake" -DVENTURE_FETCH_CACHE_DIR="$PWD/.deps/fetch"
-          cmake --build made --target venture_a32 venture_a32_stub
+          cmake --build made --target venture_a32 venture_a32_stub venture_a32_cpu_tests
           mkdir -p translator && STRIP=$(find .deps made "$ANDROID_HOME/ndk" -name llvm-strip 2> /dev/null | head -1)
           for lib in libventure_a32.so libventure_a32_stub.so; do "$STRIP" -o translator/$lib "$(find made -name $lib | head -1)"; done
+          mkdir -p tests-made && "$STRIP" -o tests-made/venture_a32_cpu_tests made/bin/venture_a32_cpu_tests
           mkdir -p symbols && cp "$(find made -name libventure_a32.so | head -1)" symbols/
           cp -r LICENSE LICENSES translator/ && echo "$GITHUB_REPOSITORY $GITHUB_SHA" > translator/SOURCE.txt && ls -la translator
       - uses: actions/upload-artifact@v4
         with: { name: "translator-${{ matrix.abi }}", path: translator, retention-days: 90 }
       - uses: actions/upload-artifact@v4  # to name the addresses in a crash report
         with: { name: "symbols-${{ matrix.abi }}", path: symbols, retention-days: 90 }
+      - uses: actions/upload-artifact@v4
+        with: { name: "tests-${{ matrix.abi }}", path: tests-made, retention-days: 7 }
+
+  test:
+    needs: build
+    runs-on: ${{ matrix.machine }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { abi: arm64-v8a, machine: ubuntu-24.04-arm }
+          - { abi: x86_64, machine: ubuntu-24.04 }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: "tests-${{ matrix.abi }}" }
+      - name: The engine's tests, on that CPU itself
+        run: chmod +x venture_a32_cpu_tests && TMPDIR="$RUNNER_TEMP" ./venture_a32_cpu_tests --duration=true

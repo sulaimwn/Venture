@@ -238,6 +238,38 @@ TEST_CASE("A32 invalidation replaces every ARM and Thumb block in a range") {
   backend->invalidate(start + 56, 4);
   for (unsigned i = 1; i <= 6; ++i) run(start + i * 4, 9);
 }
+TEST_CASE("A32 barrier interrupted by new code elsewhere goes on with the next instruction") {
+  // Mono's locks are mcr p15 barriers, and another thread that compiles a
+  // method halts every CPU. A CPU halted at the barrier must not start over at
+  // the last computed branch target: each call runs both halves exactly once.
+  test::A32Memory m; auto backend = make_a32_backend({2, m.query}); auto cpu = backend->create_cpu();
+  auto arm = m.arm(0x300, {0xe2800001,   // add r0,r0,#1
+                           0xee07cfba,   // mcr p15,0,r12,c7,c10,5
+                           0xe2811001,   // add r1,r1,#1
+                           0xe12fff1e}); // bx lr
+  auto thumb = m.thumb(0x380, {0x3001,         // adds r0,#1
+                               0xee07, 0xcfba, // mcr p15,0,r12,c7,c10,5
+                               0x3101,         // adds r1,#1
+                               0x4770});       // bx lr
+  auto caller = m.arm(0x400, {0xe12fff33,   // blx r3
+                              0xe2522001,   // subs r2,r2,#1
+                              0x1afffffc,   // bne caller
+                              svc});
+  auto elsewhere = m.arm(0x4000, {svc});
+  for (auto called : {arm, thumb}) {
+    constexpr unsigned calls = 2'000'000;
+    std::atomic<bool> done{false};
+    std::thread compiler([&] {
+      while (!done.load()) { backend->invalidate(elsewhere, 4); std::this_thread::yield(); }
+    });
+    cpu->set_x(0, 0); cpu->set_x(1, 0); cpu->set_x(2, calls); cpu->set_x(3, called);
+    cpu->set_pstate(0x10); cpu->set_pc(caller);
+    const auto exit = cpu->run();
+    done.store(true); compiler.join();
+    CHECK(exit == CpuExit::Svc);
+    CHECK(cpu->x(0) == calls); CHECK(cpu->x(1) == calls);
+  }
+}
 TEST_CASE("A32 fault keeps register, SP, VFP and flag writes made earlier in its block") {
   // Get/set elimination with precise aborts (see the A64 case): earlier writes survive.
   test::A32Memory m; auto backend = make_a32_backend({2, m.query}); auto cpu = backend->create_cpu();

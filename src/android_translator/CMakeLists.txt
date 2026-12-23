@@ -16,6 +16,16 @@ add_executable(venture_a32_memory_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memo
 target_link_libraries(venture_a32_memory_tests PRIVATE venture_runtime venture_hle doctest::doctest)
 add_executable(venture_a32_cpu_tests EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/test_main.cpp ${guest_tests}/core_a32_cpu_test.cpp)
 target_link_libraries(venture_a32_cpu_tests PRIVATE dynarmic venture_runtime venture_hle doctest::doctest)
+# Linked statically, they run on any Linux with that CPU, GitHub's machines included.
+option(VENTURE_ANDROID_STATIC_TESTS "Link venture_a32_cpu_tests statically" OFF)
+if(VENTURE_ANDROID_STATIC_TESTS)
+  add_library(venture_test_log STATIC EXCLUDE_FROM_ALL tests/log.c)
+  set_target_properties(venture_test_log PROPERTIES OUTPUT_NAME log ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/static)
+  add_dependencies(venture_a32_cpu_tests venture_test_log)
+  set_target_properties(venture_a32_cpu_tests PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+  target_link_directories(venture_a32_cpu_tests BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/static)
+  target_link_options(venture_a32_cpu_tests PRIVATE -static)
+endif()
 
 # libventure_a32.so, and the stand-in an adapted game gets for each 32-bit
 # library. Of the desktop's graphics only the GL command table and the 32-bit
