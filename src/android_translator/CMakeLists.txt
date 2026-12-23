@@ -30,17 +30,21 @@ add_custom_command(OUTPUT ${generated}/gl_dispatch.cpp
   DEPENDS ${PROJECT_SOURCE_DIR}/tools/codegen/gl_thunks.py
   VERBATIM)
 enable_language(ASM)
-add_library(venture_a32 SHARED entry.cpp android.cpp graphics.cpp vrapi.cpp
+add_library(venture_a32 SHARED entry.cpp android.cpp audio.cpp graphics.cpp vrapi.cpp
+  ${runtime}/audio/miniaudio_impl.c ${runtime}/audio/audio.cpp ${runtime}/audio/output_mirror.cpp
+  ${runtime}/hle/aaudio/aaudio.cpp ${runtime}/hle/opensles/opensles.cpp
   ${generated}/gl_dispatch.cpp ${runtime}/gfx/a32_handles.cpp
   ${runtime}/hle/vrapi/a32.cpp ${runtime}/hle/vrapi/integration.cpp
   ${runtime}/java/abi.cpp ${runtime}/java/jvm.cpp ${runtime}/java/guest_jni.cpp ${runtime}/java/jni32.cpp
   ${runtime}/java/native_bridge.cpp ${runtime}/java/elf_exports.cpp
   ${runtime}/platform/posix/java_host.cpp ${runtime}/platform/posix/java_entry.S)
 target_include_directories(venture_a32 PRIVATE ${PROJECT_SOURCE_DIR}/src ${runtime})
-target_include_directories(venture_a32 SYSTEM PRIVATE
+target_include_directories(venture_a32 SYSTEM PRIVATE ${miniaudio_SOURCE_DIR}
   ${venture_vulkan_headers_SOURCE_DIR}/include ${venture_xr_headers_SOURCE_DIR}/include)
 # The JDK's names for what the NDK's jni.h calls otherwise.
 target_compile_definitions(venture_a32 PRIVATE VK_NO_PROTOTYPES
+  MA_NO_DECODING MA_NO_ENCODING MA_NO_RESOURCE_MANAGER MA_NO_NODE_GRAPH MA_NO_ENGINE MA_NO_GENERATION
+  MA_ENABLE_ONLY_SPECIFIC_BACKENDS MA_ENABLE_AAUDIO MA_ENABLE_OPENSL MA_ENABLE_NULL
   JNIEnv_=_JNIEnv JavaVM_=_JavaVM JNINativeInterface_=JNINativeInterface)
 target_compile_options(venture_a32 PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-Wall;-Wextra>)
 set_target_properties(venture_a32 PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)

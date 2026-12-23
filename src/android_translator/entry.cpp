@@ -19,6 +19,7 @@
 #include <thread>
 
 #include "android_translator/host.h"
+#include "audio/audio.h"
 #include "common/environment.h"
 #include "common/log.h"
 #include "common/paths.h"
@@ -141,6 +142,7 @@ void start(JavaVM* vm, JNIEnv* env) {
   check(env, "the JNI bridge");
   register_all_hle_libraries();
   a32_host::register_android();
+  audio::register_libraries();
   a32_host::register_graphics();
   a32_host::register_vrapi();
   java::register_jni_library();
