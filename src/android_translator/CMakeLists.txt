@@ -30,11 +30,11 @@ add_custom_command(OUTPUT ${generated}/gl_dispatch.cpp
   DEPENDS ${PROJECT_SOURCE_DIR}/tools/codegen/gl_thunks.py
   VERBATIM)
 enable_language(ASM)
-add_library(venture_a32 SHARED entry.cpp android.cpp audio.cpp graphics.cpp vrapi.cpp
+add_library(venture_a32 SHARED entry.cpp android.cpp audio.cpp graphics.cpp vrapi.cpp openxr.cpp
   ${runtime}/audio/miniaudio_impl.c ${runtime}/audio/audio.cpp ${runtime}/audio/output_mirror.cpp
   ${runtime}/hle/aaudio/aaudio.cpp ${runtime}/hle/opensles/opensles.cpp
   ${generated}/gl_dispatch.cpp ${runtime}/gfx/a32_handles.cpp
-  ${runtime}/hle/vrapi/a32.cpp ${runtime}/hle/vrapi/integration.cpp
+  ${runtime}/hle/vrapi/a32.cpp ${runtime}/hle/vrapi/integration.cpp ${runtime}/hle/openxr/a32.cpp
   ${runtime}/java/abi.cpp ${runtime}/java/jvm.cpp ${runtime}/java/guest_jni.cpp ${runtime}/java/jni32.cpp
   ${runtime}/java/native_bridge.cpp ${runtime}/java/elf_exports.cpp
   ${runtime}/platform/posix/java_host.cpp ${runtime}/platform/posix/java_entry.S)

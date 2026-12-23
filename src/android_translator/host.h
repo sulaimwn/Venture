@@ -14,6 +14,7 @@ namespace venture::a32_host {
 void register_graphics();  // libEGL.so, libGLESv2.so (libGLESv3.so)
 void register_android();   // libandroid.so and the empty libraries games only link against
 void register_vrapi();     // libvrapi.so, on the arm64 libvrapi.so beside this library
+void register_openxr();    // libopenxr_loader.so, likewise
 
 // 32-bit names for the device's 64-bit objects. An object keeps its name for
 // the life of the process: a stale one is as harmful as a stale pointer is.

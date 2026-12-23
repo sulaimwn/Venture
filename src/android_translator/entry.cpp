@@ -145,6 +145,7 @@ void start(JavaVM* vm, JNIEnv* env) {
   audio::register_libraries();
   a32_host::register_graphics();
   a32_host::register_vrapi();
+  a32_host::register_openxr();
   java::register_jni_library();
   process_image::publish();
   Linker::get().set_search_paths({paths::utf8(config.native_lib_dir)});
