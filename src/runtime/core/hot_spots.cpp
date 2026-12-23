@@ -229,6 +229,12 @@ void run() {
     std::this_thread::sleep_until(next);
     const auto now = clock::now();
     if (now - next > std::chrono::milliseconds(100)) next = now;  // fell behind: no burst
+    // Before anything static is read, the list of threads included.
+    std::unique_lock quiet(sampling);
+    if (stopping.load(relaxed)) {
+      quiet.release();  // left locked: the process is ending
+      return;
+    }
     if (now >= choose) {
       // The busiest guest threads of the last second.
       choose = now + std::chrono::seconds(1);
@@ -248,11 +254,6 @@ void run() {
       std::ranges::sort(busy, std::greater{}, &decltype(busy)::value_type::first);
       targets.clear();
       for (std::size_t i = 0; i < busy.size() && i < kTargets; ++i) targets.push_back(busy[i].second);
-    }
-    std::unique_lock quiet(sampling);
-    if (stopping.load(relaxed)) {
-      quiet.release();  // left locked: the process is ending
-      return;
     }
     for (const auto& t : targets) {
       std::lock_guard pin(t->lifetime);
