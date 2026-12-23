@@ -11,6 +11,7 @@
 #include "core/linker.h"
 
 namespace venture::a32_host {
+void register_libraries(); // all of these, and the ones that need nothing of Android
 void register_graphics();  // libEGL.so, libGLESv2.so (libGLESv3.so)
 void register_android();   // libandroid.so and the empty libraries games only link against
 void register_vrapi();     // libvrapi.so, on the arm64 libvrapi.so beside this library

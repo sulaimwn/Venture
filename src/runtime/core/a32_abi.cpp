@@ -486,6 +486,12 @@ const Descriptor* descriptor(std::string_view library, std::string_view symbol) 
     });
     if (it != table.end() && it->library == library && it->symbol == symbol) return &*it;
   }
+  // What VrApi's headers up to 1.50 declare besides. The phone's translator answers these
+  // calls with a number and reads no argument (src/android_translator/vrapi.cpp).
+  if (library == "libvrapi.so" && symbol.starts_with("vrapi_")) {
+    static constexpr Descriptor other{"libvrapi.so", "", {Kind::I32, "", 0, 4}, {}, false, "VrApi 1.22 to 1.50 headers"};
+    return &other;
+  }
   return nullptr;
 }
 Handler bind_handler(Handler a64, Handler a32, Checker checker) {

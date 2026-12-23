@@ -64,3 +64,14 @@ target_link_options(venture_a32 PRIVATE -Wl,--no-undefined -Wl,--exclude-libs,AL
 add_library(venture_a32_stub SHARED stub.c)
 set_target_properties(venture_a32_stub PROPERTIES C_VISIBILITY_PRESET hidden NO_SONAME ON)
 target_link_libraries(venture_a32_stub PRIVATE venture_a32)
+
+if(VENTURE_ANDROID_STATIC_TESTS)
+  # Android's own functions are left out: registering names calls none.
+  add_executable(venture_a32_start_tests EXCLUDE_FROM_ALL tests/start.cpp $<TARGET_OBJECTS:venture_a32>)
+  target_include_directories(venture_a32_start_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${runtime})
+  target_link_libraries(venture_a32_start_tests PRIVATE venture_runtime venture_hle venture_common)
+  add_dependencies(venture_a32_start_tests venture_test_log)
+  set_target_properties(venture_a32_start_tests PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+  target_link_directories(venture_a32_start_tests BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/static)
+  target_link_options(venture_a32_start_tests PRIVATE -static -Wl,--unresolved-symbols=ignore-all)
+endif()

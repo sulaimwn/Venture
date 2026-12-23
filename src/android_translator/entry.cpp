@@ -48,6 +48,17 @@ bool stop_jvm(std::string* error) {  // DestroyJavaVM from the guest: ART refuse
 }  // namespace venture::java
 
 namespace venture {
+// Everything a game's libraries may ask for by name (tests/start.cpp).
+void a32_host::register_libraries() {
+  register_all_hle_libraries();
+  register_android();
+  audio::register_libraries();
+  register_graphics();
+  register_vrapi();
+  register_openxr();
+  register_avatars();
+  java::register_jni_library();
+}
 namespace {
 // ART keeps its heap and whatever it maps later below 4 GiB as well. A Quest
 // gave a 32-bit game its whole 4 GiB, of which few games used half. Rayman 2's
@@ -140,14 +151,7 @@ void start(JavaVM* vm, JNIEnv* env) {
   java::set_host_vm(vm);
   java::init_bridge(env);
   check(env, "the JNI bridge");
-  register_all_hle_libraries();
-  a32_host::register_android();
-  audio::register_libraries();
-  a32_host::register_graphics();
-  a32_host::register_vrapi();
-  a32_host::register_openxr();
-  a32_host::register_avatars();
-  java::register_jni_library();
+  a32_host::register_libraries();
   process_image::publish();
   Linker::get().set_search_paths({paths::utf8(config.native_lib_dir)});
   // The app's process is the guest's: its exit() ends it at once.

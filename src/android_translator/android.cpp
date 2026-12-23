@@ -8,6 +8,7 @@
 #include <span>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "android_translator/host.h"
 #include "common/log.h"
@@ -136,10 +137,17 @@ void register_android() {
   constexpr std::pair<const char*, const char*> keys[]{
 #include "android_translator/media_keys.inc"
   };
+  std::string names;
+  std::vector<std::uint32_t> places;
   for (const auto& [symbol, value] : keys) {
-    const auto text = h2g32(low_string(value));
-    media->add_data(std::string("AMEDIAFORMAT_KEY_") + symbol, low_data(std::as_bytes(std::span(&text, 1))));
+    places.push_back(static_cast<std::uint32_t>(names.size()));
+    names.append(value).push_back('\0');
   }
+  const auto text = low_data(std::as_bytes(std::span(names)));
+  for (auto& place : places) place += static_cast<std::uint32_t>(text);
+  const auto pointers = low_data(std::as_bytes(std::span(places)));
+  for (std::size_t i = 0; i < places.size(); ++i)
+    media->add_data(std::string("AMEDIAFORMAT_KEY_") + keys[i].first, pointers + 4 * i);
   Linker::get().register_hle_library(std::move(media));
 }
 }  // namespace venture::a32_host

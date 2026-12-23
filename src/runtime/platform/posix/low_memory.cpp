@@ -82,10 +82,10 @@ void reserve_shared_arena() {
   if (!taken) throw std::runtime_error("A32 low arena: no free memory below 4 GiB");
 }
 void reserve_arena() {
+  if (shared_wanted) return reserve_shared_arena();  // around whatever the host has there
   // PIE is required: both text and brk must live outside guest address space.
   if (reinterpret_cast<std::uintptr_t>(&reserve_low_memory) < limit || h2g(sbrk(0)) < limit)
     throw std::runtime_error("A32 low arena requires a PIE image and brk above 4 GiB");
-  if (shared_wanted) return reserve_shared_arena();
   const auto holes = low_holes();
   // Old kernels may ignore NOREPLACE. Always check the actual result.
   reservations.reserve(holes.size());

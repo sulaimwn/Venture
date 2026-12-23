@@ -1,0 +1,57 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// The translator's start without Android and without a game: everything it
+// offers is there under the names 32-bit libraries use. A name that lacks its
+// description stops every 32-bit game, so this runs after each build.
+#include <cstring>
+#include <iostream>
+#include <string>
+
+#include "android_translator/host.h"
+#include "core/address_space.h"
+#include "core/guest_heap.h"
+#include "core/process.h"
+#include "core/process_runtime.h"
+#include "platform/low_memory.h"
+
+int main() try {
+  using namespace venture;
+  process_config().package = "com.example.game";
+  process_config().abi = "armeabi-v7a";
+  select_process_isa(GuestIsa::a32);
+  platform::share_low_memory(1024ull << 20);
+  guest_heap::set_arena_size(256ull << 20);
+  AddressSpace::get().initialize(GuestIsa::a32);
+  freeze_process_isa();
+  a32_host::register_libraries();
+
+  int missing = 0;
+  const auto find = [&](const char* library, const char* name) {
+    auto* opened = Linker::get().open(library, kRtldNow, nullptr);
+    auto* offered = dynamic_cast<HleLibrary*>(opened);
+    const auto address = offered ? offered->callable_symbol(name) : 0;
+    if (!address) ++missing, std::cout << "missing: " << library << " " << name << '\n';
+    return address;
+  };
+  // Of Unity's, Unreal's and native games of several years.
+  for (const auto* name : {"vrapi_Initialize", "vrapi_EnterVrMode", "vrapi_SubmitFrame", "vrapi_SubmitFrame2", "vrapi_WaitFrame",
+                           "vrapi_GetVersionString", "vrapi_CreateAndroidSurfaceSwapChain", "vrapi_CreateAndroidSurfaceSwapChain2",
+                           "vrapi_CreateAndroidSurfaceSwapChain3", "vrapi_GetSystemPropertyString", "vrapi_GetTrackingSpace",
+                           "vrapi_GetTrackingTransform", "vrapi_GetHandPose", "vrapi_GetBodyPose", "vrapi_ShowFatalError",
+                           "vrapi_UpdateHmdInfo", "vrapi_temp_SaveSpace",
+                           "_Z17vrapi_GetHandPoseP9ovrMobilejdP18ovrHandPoseHeader_"})
+    find("libvrapi.so", name);
+  for (const auto* name : {"xrCreateInstance", "xrGetInstanceProcAddr", "xrEndFrame"}) find("libopenxr_loader.so", name);
+  for (const auto* name : {"eglGetDisplay", "eglSwapBuffers"}) find("libEGL.so", name);
+  find("libandroid.so", "ANativeWindow_fromSurface");
+  find("libc.so", "pthread_mutex_lock");
+  if (const auto key = find("libmediandk.so", "AMEDIAFORMAT_KEY_BIT_RATE"))
+    if (const auto text = *g2h<std::uint32_t>(key); std::strcmp(g2h<const char>(text), "bitrate")) {
+      ++missing;
+      std::cout << "AMEDIAFORMAT_KEY_BIT_RATE is " << g2h<const char>(text) << '\n';
+    }
+  std::cout << (missing ? "some names are missing" : "the translator starts, and its names are there") << std::endl;
+  std::_Exit(missing != 0);
+} catch (const std::exception& e) {
+  std::cout << "the translator does not start: " << e.what() << std::endl;
+  std::_Exit(1);
+}
