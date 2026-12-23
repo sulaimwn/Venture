@@ -1245,6 +1245,10 @@ void InlineEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
         // keeps the value's load after it.
         EmitExclusiveGenerationBucket(code, generations, Xaddr, Xscratch2, Xscratch1);
         code.LDAR(Xscratch1, Xscratch2);
+        if (ExclusiveMonitorHoldsGenerations(ctx.conf.global_monitor)) {
+            // Odd: a store is under way. Record the generation it ends, so this pair fails.
+            code.AND(Xscratch1, Xscratch1, ~u64(1));
+        }
         code.STR(Xscratch1, Xscratch0, slot.generation_offset);
     }
 
@@ -1338,19 +1342,22 @@ void InlineEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
         code.l(store);
     }
 
-    if (const auto generations = GetExclusiveMonitorGenerationBase(ctx.conf.global_monitor); generations && !ExclusivePairIsLocal(ctx.block, inst)) {
+    const auto generations = GetExclusiveMonitorGenerationBase(ctx.conf.global_monitor);
+    const bool held = generations && ExclusiveMonitorHoldsGenerations(ctx.conf.global_monitor);
+    if (generations && (held || !ExclusivePairIsLocal(ctx.block, inst))) {
         // Claim the granule: advance its generation from the value the load
         // recorded, or fail because another exclusive store succeeded since.
         oaknut::Label retry, claimed, failed;
+        const u32 step = held ? 1 : 2;
         EmitExclusiveGenerationBucket(code, generations, Xaddr, Xscratch2, Xscratch1);
         code.LDR(Xscratch1, Xscratch0, slot.generation_offset);
         code.l(retry);
         code.LDAXR(Xstatus, Xscratch2);
         code.CMP(Xstatus, Xscratch1);
         code.B(NE, failed);
-        code.ADD(Xscratch1, Xscratch1, 2);
+        code.ADD(Xscratch1, Xscratch1, step);
         code.STLXR(Wstatus, Xscratch1, Xscratch2);
-        code.SUB(Xscratch1, Xscratch1, 2);
+        code.SUB(Xscratch1, Xscratch1, step);
         code.CBNZ(Wstatus, retry);
         code.B(claimed);
         code.l(failed);
@@ -1359,11 +1366,21 @@ void InlineEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
         code.B(*end);
         code.l(claimed);
     }
+    // Ends the hold, on every path past the claim. Keeps the status.
+    const auto release = [&code, generations, held, Xaddr = *Xaddr] {
+        if (!held) {
+            return;
+        }
+        EmitExclusiveGenerationBucket(code, generations, Xaddr, Xscratch2, Xscratch1);
+        code.LDR(Xscratch1, Xscratch2);
+        code.ADD(Xscratch1, Xscratch1, 1);
+        code.STLR(Xscratch1, Xscratch2);
+    };
 
     EmitExclusiveTestAndClear(code, ctx, *Xaddr, Xstatus);
     code.STRB(WZR, Xstate, ctx.conf.state_exclusive_state_offset);
 
-    const auto emit_fallback_call = [&code, &ctx, inst, Xaddr = *Xaddr, Xvalue, Wstatus = *Wstatus, ordered, end] {
+    const auto emit_fallback_call = [&code, &ctx, inst, Xaddr = *Xaddr, Xvalue, Wstatus = *Wstatus, ordered, end, release] {
         if (ordered) {
             code.DMB(oaknut::BarrierOp::ISH);
         }
@@ -1374,6 +1391,7 @@ void InlineEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
             code.DMB(oaknut::BarrierOp::ISH);
         }
         code.MOV(Wstatus, Wscratch0);
+        release();
         EmitExclusiveCheckMemoryAbort(code, ctx, inst, *end);
     };
 
@@ -1416,10 +1434,12 @@ void InlineEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
             ordered ? code.STLXR(Wstatus, Xvalue, Xscratch2) : code.STXR(Wstatus, Xvalue, Xscratch2);
         }
         code.CBNZ(Wstatus, retry);
+        release();
         code.B(*end);
         code.l(failed);
         code.CLREX();
         code.MOV(Wstatus, 1);
+        release();
 
         ctx.deferred_emits.emplace_back([&code, &ctx, marker = *marker, fallback, end, load_location, store_location, emit_fallback_call] {
             const auto call_pc = std::bit_cast<u64>(code.xptr<void*>());

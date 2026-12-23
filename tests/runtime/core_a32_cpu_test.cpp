@@ -1,3 +1,4 @@
+#include <atomic>
 #include <doctest/doctest.h>
 #include "a32_test_memory.h"
 #include "core/guest_call32.h"
@@ -163,6 +164,39 @@ TEST_CASE("A32 LDREX STREX, kuser cmpxchg ABI and barrier") {
   cpu->set_tpidrro(0x34567000); cpu->set_pc(kKuserAddress + 0xfe0);
   CHECK(cpu->run() == CpuExit::Svc); CHECK(cpu->x(0) == 0x34567000);
   CHECK(*g2h<std::uint32_t>(kKuserAddress + 0xffc) == 3);
+}
+TEST_CASE("A32 STREX fails after another CPU changed the word and put its value back") {
+  test::A32Memory m; m.install_kuser();
+  auto backend = make_a32_backend({4, m.query});
+  // A free list of four nodes {next, uses} without a counter in its head, as
+  // LDREX and STREX allow. Each turn pops a node, uses it and pushes it back.
+  auto turns = m.arm(0, {0xe1902f9f, 0xe3520000, 0x0afffffc,              // pop: ldrex r2,[r0]; empty: again
+                         0xe5923000, 0xe1804f93, 0xe3540000, 0x1afffff8,  // ldr r3,[r2]; strex r4,r3,[r0]; bne pop
+                         0xf57ff05b, 0xe5926004, 0xe2866001, 0xe5826004,  // dmb; ++r2->uses, which only the owner does
+                         0xe1905f9f, 0xe5825000, 0xf57ff05b, 0xe1804f92,  // push: ldrex r5,[r0]; str r5,[r2]; dmb; strex
+                         0xe3540000, 0x1afffff9, 0xe2511001, 0x1affffec, svc});
+  constexpr unsigned nodes = 4, workers = 4, count = 1000000;
+  auto* words = g2h<std::uint32_t>(data);
+  const auto node = [](unsigned i) { return static_cast<std::uint32_t>(data + 64 + i * 64); };
+  words[0] = node(0);
+  for (unsigned i = 0; i < nodes; ++i) {
+    g2h<std::uint32_t>(node(i))[0] = i + 1 < nodes ? node(i + 1) : 0;
+    g2h<std::uint32_t>(node(i))[1] = 0;
+  }
+  std::array<std::thread, workers> threads;
+  std::atomic<unsigned> waiting{workers};
+  for (auto& thread : threads) thread = std::thread([&] {
+    auto cpu = backend->create_cpu(); cpu->set_x(0, data); cpu->set_x(1, count); cpu->set_pc(turns);
+    --waiting;
+    while (waiting) std::this_thread::yield();  // together: creating a CPU takes longer than a short run
+    CHECK(cpu->run() == CpuExit::Svc);
+  });
+  for (auto& thread : threads) thread.join();
+  unsigned listed = 0, uses = 0;
+  for (auto at = words[0]; at && listed <= nodes; at = g2h<std::uint32_t>(at)[0]) ++listed;
+  for (unsigned i = 0; i < nodes; ++i) uses += g2h<std::uint32_t>(node(i))[1];
+  CHECK(listed == nodes);
+  CHECK(uses == workers * count);
 }
 TEST_CASE("A32 invalidation replaces every ARM and Thumb block in a range") {
   test::A32Memory m; auto backend = make_a32_backend({1, m.query}); auto cpu = backend->create_cpu();

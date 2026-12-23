@@ -36,6 +36,10 @@ inline size_t GetExclusiveMonitorProcessorStride() {
     return sizeof(ExclusiveMonitor::ProcessorState);
 }
 
+inline bool ExclusiveMonitorHoldsGenerations(ExclusiveMonitor* monitor) {
+    return monitor->generations_held;
+}
+
 inline std::uint64_t* GetExclusiveMonitorGenerationBase(ExclusiveMonitor* monitor) {
     static_assert(sizeof(ExclusiveMonitor::Generation) == 64);
     return monitor->generations.empty() ? nullptr : &monitor->generations[0].value;

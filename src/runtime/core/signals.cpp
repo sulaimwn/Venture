@@ -826,6 +826,8 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
     std::int32_t tid = 0;
     GuestAddr pc = 0, lr = 0, sp = 0;
     std::uint32_t host_call = 0;
+    std::array<std::uint32_t, 4> arguments{}; // A32: what the host call was given
+    std::uint32_t pointee = 0;                // and the word its second argument points to (a futex)
     std::array<GuestAddr, 32> frames{};
     unsigned count = 0;
   };
@@ -837,7 +839,11 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
     auto& cpu = thread.cpu();
     row.tid = thread.tid(); row.pc = cpu.pc(); row.lr = cpu.lr(); row.sp = cpu.sp();
     row.host_call = thread.host_call.load(std::memory_order_relaxed);
-    if (cpu.isa() != GuestIsa::a64) return;
+    if (cpu.isa() != GuestIsa::a64) {
+      for (int i = 0; i < 4; ++i) row.arguments[i] = static_cast<std::uint32_t>(cpu.x(i));
+      platform::read_memory(row.arguments[1], &row.pointee, sizeof(row.pointee));
+      return;
+    }
     auto fp = cpu.frame_pointer();
     while (fp && !(fp & 15) && row.count < row.frames.size()) {
       std::array<std::uint64_t, 2> record{};
@@ -870,6 +876,9 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
     if (row.host_call) {
       const auto& f = hle::function(row.host_call - 1);
       host = std::format(" in host call {}!{}", f.library, f.name);
+      if (process_config().isa() == GuestIsa::a32)
+        host += std::format("({:#x}, {:#x} -> {:#x}, {:#x}, {:#x})", row.arguments[0], row.arguments[1], row.pointee,
+                            row.arguments[2], row.arguments[3]);
     }
     log::error("startup-snapshot", "guest tid={} pc={:#x}{} lr={:#x}{} sp={:#x}{}", row.tid, row.pc, name(row.pc),
                row.lr, name(row.lr), row.sp, host);

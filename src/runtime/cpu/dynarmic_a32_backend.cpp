@@ -57,7 +57,13 @@ class A32Backend final : public CpuBackend {
  public:
   explicit A32Backend(A32BackendConfig config)
       : cpus(config.monitor_slots), monitor(config.monitor_slots), query(config.memory_query),
-        use_global_monitor(config.use_global_monitor), enable_fastmem(config.enable_fastmem) {}
+        use_global_monitor(config.use_global_monitor), enable_fastmem(config.enable_fastmem) {
+    // As on A64: a store-exclusive after another CPU's successful one fails
+    // although the value was restored. 32-bit lock-free code (Unity's queues)
+    // has no counter against that beside its pointers: it relies on LDREX.
+    if (const auto* g = environment::getenv("VENTURE_JIT_EXCLUSIVE_GENERATIONS"); !g || std::string_view(g) != "0")
+      monitor.EnableGenerations(/*held=*/true);
+  }
   // Linux arch/arm/include/uapi/asm/hwcap.h: ARMv7, Thumb2, VFPv3 D32,
   // NEON, TLS, and integer division. No ARMv8 crypto/FP16 promises.
   // Linux arm64 COMPAT_HWCAP: HALF, THUMB, FASTMULT, VFP, EDSP, NEON,
@@ -132,7 +138,8 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
     // Exact inline FRECPE (default); 1 restores the per-element reference call for comparisons.
     if (const auto* recip = environment::getenv("VENTURE_JIT_RECIP_ESTIMATE_CALL"); recip && std::string_view(recip) == "1")
       config.optimizations &= ~Dynarmic::OptimizationFlag::InlineRecipEstimate;
-    // Match main's value-based exclusive stores (no cross-CPU ABA tracking).
+    // Value-compared exclusive stores without the global lock, guarded by the
+    // reservation generations above.
     if (!backend.use_global_monitor) {
       config.unsafe_optimizations = true;
       config.optimizations |= Dynarmic::OptimizationFlag::Unsafe_IgnoreGlobalMonitor;

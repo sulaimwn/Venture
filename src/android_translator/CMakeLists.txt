@@ -14,6 +14,8 @@ add_executable(venture_a32_abi_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memory_
 target_link_libraries(venture_a32_abi_tests PRIVATE venture_runtime venture_hle doctest::doctest)
 add_executable(venture_a32_memory_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memory_main.cpp ${guest_tests}/a32_memory_test.cpp)
 target_link_libraries(venture_a32_memory_tests PRIVATE venture_runtime venture_hle doctest::doctest)
+add_executable(venture_a32_cpu_tests EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/test_main.cpp ${guest_tests}/core_a32_cpu_test.cpp)
+target_link_libraries(venture_a32_cpu_tests PRIVATE dynarmic venture_runtime venture_hle doctest::doctest)
 
 # libventure_a32.so, and the stand-in an adapted game gets for each 32-bit
 # library. Of the desktop's graphics only the GL command table and the 32-bit

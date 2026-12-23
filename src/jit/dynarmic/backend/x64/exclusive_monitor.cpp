@@ -42,8 +42,9 @@ bool ExclusiveMonitor::CheckAndClear(std::size_t processor_id, VAddr address) {
     return true;
 }
 
-void ExclusiveMonitor::EnableGenerations() {
+void ExclusiveMonitor::EnableGenerations(bool held) {
     generations.resize(GENERATION_BUCKETS);
+    generations_held = held;
 }
 
 void ExclusiveMonitor::Clear() {
