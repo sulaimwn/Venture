@@ -1,0 +1,53 @@
+# Builds the phone's translator for 32-bit games on its own, for an app that has it as a part.
+name: Phone translator
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - src/android_translator/**
+      - src/runtime/**
+      - src/jit/**
+      - .github/workflows/translator.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: translator-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # For phones, and for an emulator, whose own ARM layer cannot run a translator for long.
+        include:
+          - { abi: arm64-v8a, api: 29 }
+          - { abi: x86_64, api: 30 }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: translator-ccache-${{ matrix.abi }}-${{ github.sha }}
+          restore-keys: translator-ccache-${{ matrix.abi }}-
+      - name: Build
+        run: |
+          sudo apt-get install -y ninja-build ccache > /dev/null
+          cmake -S . -B made -G Ninja -DCMAKE_TOOLCHAIN_FILE="$PWD/cmake/toolchains/android-arm64.cmake" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DVENTURE_ANDROID_ABI=${{ matrix.abi }} -DVENTURE_ANDROID_API=${{ matrix.api }} \
+            -DVENTURE_BUILD_LAUNCHER=OFF -DVENTURE_BUILD_RUNTIME=OFF -DVENTURE_BUILD_TESTS=OFF \
+            -DVENTURE_ANDROID_TRANSLATOR=ON -DVENTURE_ANDROID_GAME_LIBRARIES=ON -DFETCHCONTENT_UPDATES_DISCONNECTED=ON \
+            -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache \
+            -DCMAKE_PROJECT_TOP_LEVEL_INCLUDES="$PWD/cmake/FetchCache.cmake" -DVENTURE_FETCH_CACHE_DIR="$PWD/.deps/fetch"
+          cmake --build made --target venture_a32 venture_a32_stub
+          mkdir -p translator && STRIP=$(find .deps made "$ANDROID_HOME/ndk" -name llvm-strip 2> /dev/null | head -1)
+          for lib in libventure_a32.so libventure_a32_stub.so; do "$STRIP" -o translator/$lib "$(find made -name $lib | head -1)"; done
+          cp -r LICENSE LICENSES translator/ && echo "$GITHUB_REPOSITORY $GITHUB_SHA" > translator/SOURCE.txt && ls -la translator
+      - uses: actions/upload-artifact@v4
+        with: { name: "translator-${{ matrix.abi }}", path: translator, retention-days: 90 }
