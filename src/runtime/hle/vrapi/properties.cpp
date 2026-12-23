@@ -194,8 +194,12 @@ std::int32_t vrapi_GetSystemStatusInt(const Java *, std::int32_t property) {
     return host_xr().available && session().state != XR_SESSION_STATE_LOSS_PENDING &&
            session().state != XR_SESSION_STATE_EXITING;
   case 1:
+    // MOUNTED is the headset's wear sensor. OpenXR tells it only through a
+    // session that has frames, so a session the runtime let begin counts until
+    // the first frame: Unity's Oculus plugin sends none before it is worn.
     return session().state == XR_SESSION_STATE_VISIBLE ||
-           session().state == XR_SESSION_STATE_FOCUSED;
+           session().state == XR_SESSION_STATE_FOCUSED ||
+           (state().mobile && session().running && state().submissions.empty());
   case 13:
     return int(state().recenter_count);
   case 15:

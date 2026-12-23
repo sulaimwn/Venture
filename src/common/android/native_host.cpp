@@ -264,7 +264,8 @@ Plan plan(const ApkProfile& apk, const HostProfile& host) {
     if (out.execution == Execution::unsupported && apk.slices.contains(std::string(kArm32)) &&
         contains(host.abis, kArm64)) {
       out.execution = Execution::translated_a32;
-      out.abi = kArm32;
+      out.abi = kArm64;
+      out.guest_abi = kArm32;
     }
     if (out.execution == Execution::unsupported) {
       std::string shipped;
@@ -275,7 +276,7 @@ Plan plan(const ApkProfile& apk, const HostProfile& host) {
   }
 
   static const std::vector<std::string> none;
-  const auto slice = apk.slices.find(out.abi);
+  const auto slice = apk.slices.find(out.game_abi());
   const auto& libraries = slice != apk.slices.end() ? slice->second : none;
   const bool xr = std::ranges::any_of(kXrLibraries, [&](auto name) { return contains(libraries, name); });
   // The game's loader opens the device's runtime in the game's own process,
@@ -294,8 +295,22 @@ Plan plan(const ApkProfile& apk, const HostProfile& host) {
     if (!provided) out.replace.push_back({std::string(library.name), library.supply});
   }
   if (!host.platform_service)
-    if (const auto copies = apk.platform_copies.find(out.abi); copies != apk.platform_copies.end())
+    if (const auto copies = apk.platform_copies.find(out.game_abi()); copies != apk.platform_copies.end())
       for (const auto& copy : copies->second) out.replace.push_back({copy, Supply::platform_alias});
+  if (out.execution == Execution::translated_a32) {
+    if (!host.phone_screen)
+      out.blockers.push_back("This game ships only 32-bit ARM code, and this headset's CPU has no 32-bit mode to run it. "
+                             "Venture for headsets cannot translate it yet.");
+    // The translator hands VrApi to the arm64 library; the others' 32-bit side is not there yet.
+    for (const auto& r : out.replace)
+      if (r.with != Supply::vrapi && r.with != Supply::vrintegration) {
+        out.blockers.push_back("This game ships only 32-bit ARM code, and Venture cannot translate its use of " + r.library +
+                               " yet.");
+        break;
+      }
+    for (const auto& name : libraries)
+      if (std::ranges::none_of(out.replace, [&](const Replacement& r) { return r.library == name; })) out.stand_ins.push_back(name);
+  }
   // A Java-only Horizon client can need the broker even with no legacy
   // Platform SDK in the APK. Both front ends share one verified session.
   out.platform_broker = (apk.horizon_platform && !host.platform_service) ||

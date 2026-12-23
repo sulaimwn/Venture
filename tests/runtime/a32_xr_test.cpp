@@ -94,6 +94,8 @@ TEST_CASE("A32 VrApi 1.21 wire layouts, sret, Token32 and frame submission") {
   auto mobile = c.v("vrapi_EnterVrMode", {c.put(128, mode)});
   REQUIRE(mobile);
   CHECK(mobile != ring);
+  // Worn as far as a game can tell before its first frame, which it waits for.
+  CHECK(c.v("vrapi_GetSystemStatusInt", {0, 1}) == 1);
   double time = std::bit_cast<double>(
       c.call("libvrapi.so", "vrapi_GetPredictedDisplayTime",
              CallBuilder32{}.value(mobile).value(std::int64_t(1))));

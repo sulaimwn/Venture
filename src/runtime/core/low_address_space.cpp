@@ -9,6 +9,7 @@
 #include "platform/memory.h"
 #include "common/log.h"
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <map>
 #include <mutex>
@@ -522,9 +523,36 @@ bool find(GuestAddr p, MemoryRegion* out) {
   if (out) *out = std::prev(it)->second;
   return true;
 }
+namespace {
+struct HostRange {
+  std::atomic<GuestAddr> begin{0}, end{0};
+};
+std::array<HostRange, 256> host_ranges;
+std::atomic<std::size_t> host_range_count{0};
+bool in_host_range(GuestAddr p, std::uint64_t n) {
+  const auto count = host_range_count.load(std::memory_order_acquire);
+  for (std::size_t i = 0; i < count; ++i)
+    if (p >= host_ranges[i].begin.load(std::memory_order_relaxed) && p + n <= host_ranges[i].end.load(std::memory_order_relaxed))
+      return true;
+  return false;
+}
+}  // namespace
+bool admit_host_range(GuestAddr p, std::uint64_t n) {
+  if (!n || p < 65536 || p >= limit || n > limit - p) return false;
+  auto& s = state();
+  profile::TimedLock lock(s.mutex);
+  if (in_host_range(p, n)) return true;
+  const auto count = host_range_count.load(std::memory_order_relaxed);
+  if (count == host_ranges.size()) return false;
+  host_ranges[count].begin.store(p, std::memory_order_relaxed);
+  host_ranges[count].end.store(p + n, std::memory_order_relaxed);
+  host_range_count.store(count + 1, std::memory_order_release);
+  return true;
+}
 bool accessible(GuestAddr p, std::uint64_t n, bool write) {
   if (!valid(p, n)) return false;
-  return state().snapshot.accessible(p, n, write) && guest_heap::accessible(p, n);
+  if (state().snapshot.accessible(p, n, write) && guest_heap::accessible(p, n)) return true;
+  return host_range_count.load(std::memory_order_relaxed) && in_host_range(p, n);
 }
 bool executable(GuestAddr p) { return state().snapshot.permitted(p, 1, kProtExec); }
 bool query(GuestAddr p, std::uint64_t n, std::uint32_t prot) noexcept {

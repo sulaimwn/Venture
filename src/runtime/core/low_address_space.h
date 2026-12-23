@@ -30,6 +30,10 @@ bool query(GuestAddr, std::uint64_t, std::uint32_t prot) noexcept;
 // Whether the host can store there: the guest's own live pages, found without a
 // system call, else whatever the OS says (platform::memory_accessible).
 bool writable(GuestAddr, std::uint64_t);
+// Memory of the host that the guest may read and write too: a buffer of ART's
+// on a device, which lies below 4 GiB. It stays the host's: the guest cannot
+// map, protect or free it. False when there is no room to remember it.
+bool admit_host_range(GuestAddr, std::uint64_t);
 bool executable(GuestAddr);
 bool covered(GuestAddr, std::uint64_t);
 void for_each(const std::function<void(const MemoryRegion&)>&);

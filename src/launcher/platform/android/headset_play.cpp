@@ -529,12 +529,6 @@ void play(const library::Install& install, const std::string& account, const fs:
     const auto profile = nh::profile(apk);
     const auto adapted = nh::plan(profile, host);
     if (!adapted.blockers.empty()) throw std::runtime_error(adapted.blockers.front());
-    // An ARM32 game runs natively where the CPU has a 32-bit mode (the plan
-    // then picks armeabi-v7a); only a CPU without one is left.
-    if (adapted.execution != nh::Execution::native)
-      throw std::runtime_error(
-          "This game ships only 32-bit ARM code, and this headset's CPU has no 32-bit mode to run it. Venture for "
-          "headsets cannot translate it yet.");
     const auto work = jni::app().cache / "headset" / paths::from_utf8(plan.package);
     std::error_code ec;
     fs::remove_all(work, ec);

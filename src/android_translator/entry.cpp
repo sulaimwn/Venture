@@ -6,15 +6,19 @@
 // linker.
 #include <jni.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 
+#include <chrono>
 #include <cstdlib>
 #include <filesystem>
 #include <format>
 #include <mutex>
 #include <optional>
 #include <string>
+#include <thread>
 
 #include "android_translator/host.h"
+#include "common/environment.h"
 #include "common/log.h"
 #include "common/paths.h"
 #include "core/address_space.h"
@@ -23,6 +27,7 @@
 #include "core/process.h"
 #include "core/process_image.h"
 #include "core/process_runtime.h"
+#include "core/startup_stack.h"
 #include "core/thread_runtime.h"
 #include "cpu/cpu.h"
 #include "hle/registry.h"
@@ -43,8 +48,9 @@ bool stop_jvm(std::string* error) {  // DestroyJavaVM from the guest: ART refuse
 namespace venture {
 namespace {
 // ART keeps its heap and whatever it maps later below 4 GiB as well. A Quest
-// gave a 32-bit game its whole 4 GiB, of which few games used half.
-constexpr std::uint64_t guest_memory = 1536ull << 20, guest_heap_size = 512ull << 20;
+// gave a 32-bit game its whole 4 GiB, of which few games used half. Rayman 2's
+// first level alone needs over 512 MiB of heap.
+constexpr std::uint64_t guest_memory = 2048ull << 20, guest_heap_size = 1024ull << 20;
 
 struct Environment {
   std::string package, apk, libraries, data, cache;
@@ -74,7 +80,25 @@ Environment environment(JNIEnv* env, jclass helper) {
   return out;
 }
 
+// Developer options as on a PC, where they are environment variables:
+// adb shell setprop debug.venture.a32 "VENTURE_TRACE_GL=1 VENTURE_TRACE_A32_HLE=1"
+void developer_options() {
+  char value[PROP_VALUE_MAX]{};
+  if (__system_property_get("debug.venture.a32", value) <= 0) return;
+  std::string_view rest(value);
+  while (!rest.empty()) {
+    const auto end = std::min(rest.find(' '), rest.size());
+    const auto option = rest.substr(0, end);
+    if (const auto equals = option.find('='); option.starts_with("VENTURE_") && equals != option.npos) {
+      log::info("a32", "Developer option {}", option);
+      setenv(std::string(option.substr(0, equals)).c_str(), std::string(option.substr(equals + 1)).c_str(), 1);
+    }
+    rest.remove_prefix(std::min(end + 1, rest.size()));
+  }
+}
+
 void start(JavaVM* vm, JNIEnv* env) {
+  developer_options();
   auto helper = env->FindClass("com/venture/runtime/NativeLoader");
   check(env, "com.venture.runtime.NativeLoader");
   const auto device = environment(env, helper);
@@ -91,6 +115,7 @@ void start(JavaVM* vm, JNIEnv* env) {
   if (stat(device.apk.c_str(), &apk)) throw std::runtime_error("cannot read " + device.apk);
   const std::filesystem::path own = std::filesystem::path(device.cache) / "venture-a32";
   setenv("VENTURE_DATA_DIR", own.c_str(), 1);
+  environment::refresh();
   config.cache_dir = own / std::format("{:x}-{:x}", apk.st_size, static_cast<long long>(apk.st_mtime));
   config.native_lib_dir = config.cache_dir / "lib";
   std::error_code ignored;
@@ -128,6 +153,15 @@ void start(JavaVM* vm, JNIEnv* env) {
   env->DeleteLocalRef(loader);
   env->DeleteLocalRef(type);
   env->DeleteLocalRef(helper);
+  // VENTURE_A32_THREADS=<seconds>: every guest thread's stack that often, to
+  // see where a game that hangs is waiting.
+  if (const auto* seconds = environment::getenv("VENTURE_A32_THREADS"); seconds && std::atoi(seconds) > 0)
+    std::thread([period = std::chrono::seconds(std::atoi(seconds))] {
+      for (;;) {
+        std::this_thread::sleep_for(period);
+        signals::try_log_guest_threads_raw("periodic", true);
+      }
+    }).detach();
   const auto layout = low32::layout();
   log::info("a32", "Ready: {} MiB of guest memory in {} ranges, {}", layout.total >> 20, layout.ranges, cpu_backend().info().name);
 }

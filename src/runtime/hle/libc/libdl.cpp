@@ -377,14 +377,23 @@ GuestAddr unwind_find_exidx(GuestAddr pc, std::int32_t* count) {
     throw hle::MemoryFault{h2g(count), true};
   return address;
 }
-struct DlHandle32 { Library* library; explicit DlHandle32(Library* p) : library(p) {} };
+// As in bionic, a library has one handle however often it is opened: Unity
+// compares them to tell a plugin it loaded before, and else registers the
+// plugin's subsystems twice.
+struct DlHandle32 { Library* library; unsigned opens = 1; explicit DlHandle32(Library* p) : library(p) {} };
 Token32Registry dl_tokens;
+std::map<Library*, std::uint32_t> dl_open;  // under the loader lock
 std::uint32_t dlopen32(CallContext& c, const char* name, int flags) {
   auto lock = guest_loader_lock();
   // bionic dlfcn.h: ARM RTLD_NOW=0 and RTLD_GLOBAL=2 (A64 uses 2/256).
   auto normalized = (flags & ~2) | ((flags & 2) ? kRtldGlobal : 0) | kRtldNow;
   auto* l = dlopen_fn(c, name, normalized);
-  return l ? dl_tokens.insert(std::make_shared<DlHandle32>(l)).value : 0;
+  if (!l) return 0;
+  if (const auto open = dl_open.find(l); open != dl_open.end()) {
+    ++dl_tokens.resolve(Token32<DlHandle32>{open->second})->opens;
+    return open->second;
+  }
+  return dl_open[l] = dl_tokens.insert(std::make_shared<DlHandle32>(l)).value;
 }
 int dlclose32(std::uint32_t token) {
   auto lock = guest_loader_lock();
@@ -392,7 +401,11 @@ int dlclose32(std::uint32_t token) {
   if (!h) { local_error() = "dlclose: invalid A32 handle"; return -1; }
   if (!h->library) { local_error() = "dlclose: closed A32 handle"; return -1; }
   auto r = dlclose_fn(h->library);
-  if (!r) { h->library = nullptr; dl_tokens.erase(Token32<DlHandle32>{token}); }
+  if (!r && !--h->opens) {
+    dl_open.erase(h->library);
+    h->library = nullptr;
+    dl_tokens.erase(Token32<DlHandle32>{token});
+  }
   return r;
 }
 GuestAddr dlsym32(CallContext& c, std::uint32_t token, const char* name) {

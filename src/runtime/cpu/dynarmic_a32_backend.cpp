@@ -5,6 +5,7 @@
 #include <utility>
 #include "core/address_space.h"
 #include "core/alloc_failure.h"
+#include "core/linker.h"
 #include "core/hle_runtime.h"
 #include "core/wait.h"
 #include "core/profile.h"
@@ -339,6 +340,18 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
   }
   bool PreCodeReadHook(bool thumb, VAddr p, Dynarmic::A32::IREmitter& ir) override {
     const auto start = Dynarmic::A32::LocationDescriptor{ir.block.Location()}.PC();
+    if (p == start) [[unlikely]] {
+      // Diagnostics: VENTURE_TRACE_A32_CODE=<soname> logs each block of that
+      // library as it is first translated, which shows how far its code ran.
+      static const char* traced = environment::getenv("VENTURE_TRACE_A32_CODE");
+      if (traced)
+        if (const auto* library = Linker::get().library_at(p); library && library->soname() == traced)
+{
+          // Compiled on demand, so the registers are those the block starts with.
+          const auto& r = jit_->Regs();
+          log::info("a32-code", "{}+{:#x} r0-r4 {:x} {:x} {:x} {:x} {:x}", traced, p - library->load_bias, r[0], r[1], r[2], r[3], r[4]);
+        }
+    }
     if (p != start && is_coprocessor(thumb, p)) {
       ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{ir.current_location}});
       return false;

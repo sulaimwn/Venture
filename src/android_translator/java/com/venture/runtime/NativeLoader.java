@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package com.venture.runtime;
 
-import android.app.ActivityThread;
 import android.app.Application;
 import android.content.pm.ApplicationInfo;
 
@@ -25,8 +24,10 @@ public final class NativeLoader {
   static native void bindClass(Class<?> cls);
 
   /** Package, APK, native library folder, data folder and cache folder of this app. */
-  static String[] environment() {
-    Application app = ActivityThread.currentApplication();
+  static String[] environment() throws ReflectiveOperationException {
+    // The libraries load from static initializers, which have no Context.
+    Application app =
+        (Application) Class.forName("android.app.ActivityThread").getMethod("currentApplication").invoke(null);
     if (app == null) throw new IllegalStateException("no application yet");
     ApplicationInfo info = app.getApplicationInfo();
     return new String[] {

@@ -1,5 +1,6 @@
 #include "common/environment.h"
 #include "core/a32_abi.h"
+#include "core/linker.h"
 #include "core/low_address_space.h"
 #include "core/error.h"
 #include "core/thread.h"
@@ -30,7 +31,9 @@ bool trace(const CallContext& ctx) {
   std::string_view remaining(filter);
   while (!remaining.empty()) {
     auto comma = remaining.find(',');
-    if (remaining.substr(0, comma) == ctx.info().name) return true;
+    const auto wanted = remaining.substr(0, comma);  // a name, or a prefix and *
+    if (wanted == ctx.info().name ||
+        (wanted.ends_with('*') && std::string_view(ctx.info().name).starts_with(wanted.substr(0, wanted.size() - 1)))) return true;
     if (comma == remaining.npos) break;
     remaining.remove_prefix(comma + 1);
   }
@@ -560,7 +563,10 @@ void trace_enter(CallContext& ctx) {
   ArgCursor32 cursor(ctx.cpu()); std::string args;
   for (auto type : ctx.info().a32->arguments) { if (!args.empty()) args += ", "; args += display(type, cursor.next(type)); }
   // Never dereference strings, buffers, tokens or callback addresses in traces.
-  log::info("a32-hle", "{}!{}({})", ctx.info().library, ctx.info().name, args);
+  const auto lr = ctx.cpu().lr();
+  const auto* caller = Linker::get().library_at(lr & ~GuestAddr{1});
+  log::info("a32-hle", "{}!{}({}) from {}+{:#x}", ctx.info().library, ctx.info().name, args, caller ? caller->soname() : "?",
+            std::uint64_t(lr - (caller ? caller->load_bias : 0)));
 }
 void trace_leave(CallContext& ctx) {
   if (!trace(ctx) || !ctx.info().a32) return;

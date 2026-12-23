@@ -303,6 +303,16 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
     mapped = true;
   }
   if (!mapped) mapped = map(c.guest_native_lib_dir(), c.native_lib_dir, true);
+  // On a device every other path is the device's own, under its own permissions.
+  if (!mapped && c.on_device()) {
+    for (const auto& root : {c.data_dir, std::filesystem::path("/storage/emulated/0")})
+      if (!mapped) mapped = map(root.native(), root, false);
+    if (!mapped) {
+      out->root = "/";
+      out->host = p;
+    }
+    mapped = true;
+  }
   if (!mapped)
     mapped = map(c.guest_data_dir() + "/cache", c.guest_cache_dir, false) ||
              map("/data/data/" + c.package + "/cache", c.guest_cache_dir, false);

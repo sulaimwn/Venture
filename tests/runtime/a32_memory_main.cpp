@@ -52,6 +52,9 @@ int main(int argc, char** argv) {
       block[1000] = 7;
       if (!low32::writable(h2g(block), 1 << 20) || !low32::writable(p, 4) || low32::writable(p + 8192, 4)) return 6;
       if (AddressSpace::get().allocate(p, kProtRead | kProtWrite, "guest") == p || *g2h<std::uint32_t>(p) != 42) return 7;
+      // A host buffer the guest is given is readable and writable, no further.
+      if (low32::accessible(p, 4, true) || !low32::admit_host_range(p, 64) || !low32::accessible(p + 60, 4, true) ||
+          low32::accessible(p + 64, 4, false)) return 8;
       guest_heap::deallocate(block);
       std::cout << "beside host: ok\n";
       return 0;

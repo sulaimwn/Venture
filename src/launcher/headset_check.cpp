@@ -97,7 +97,8 @@ std::string describe_game(const GameFacts& game, const nh::HostProfile& host) {
       out += plan.abi.empty() ? "Runs: natively (no native code)\n" : std::format("Runs: natively, {}\n", plan.abi);
       break;
     case nh::Execution::translated_a32:
-      out += "Runs: not here; its ARM32 code needs a CPU with a 32-bit mode\n";
+      out += plan.blockers.empty() ? "Runs: through Venture's ARM32 translator\n"
+                                   : "Runs: not here; its ARM32 code needs a CPU with a 32-bit mode\n";
       break;
     case nh::Execution::unsupported: out += "Runs: not here\n"; break;
   }

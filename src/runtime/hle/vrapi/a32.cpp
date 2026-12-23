@@ -132,7 +132,9 @@ void haptic_abi_error(CallContext &ctx, std::string_view reason) {
 }
 template <auto F> void guarded(CallContext &ctx) {
   try {
+    a32::trace_enter(ctx);
     F(ctx);
+    a32::trace_leave(ctx);
   } catch (const BadHandle &) {
     haptic_abi_error(ctx, "invalid_handle");
     log::warn("vrapi", "{}: invalid A32 handle", ctx.info().name);

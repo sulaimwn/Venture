@@ -3,6 +3,10 @@ set(MI_BUILD_SHARED OFF CACHE BOOL "" FORCE)
 set(MI_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(MI_BUILD_OBJECT OFF CACHE BOOL "" FORCE)
 set(MI_OVERRIDE OFF CACHE BOOL "" FORCE)
+if(ANDROID)
+  # Part of a library an app loads: initial-exec TLS is for what starts with the process.
+  set(MI_LOCAL_DYNAMIC_TLS ON CACHE BOOL "" FORCE)
+endif()
 FetchContent_Declare(mimalloc
   URL https://github.com/microsoft/mimalloc/archive/fbd8b99c2b828428947d70fdc046bb55609be93e.tar.gz # v2.2.4
   URL_HASH SHA256=083ea3a867ce85d0f552b2333f3629c10f86e29edfdaa944c35e3e0051375b99
