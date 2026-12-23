@@ -202,8 +202,11 @@ const Extensions& extensions() {
     }
     const auto has = [&](std::string_view name) { return std::ranges::find(it->second.names, name) != it->second.names.end(); };
     if (has(kViews) && !has(kSmoothViews)) {
+      // Nor do they draw both eyes at once while a game measures the time it takes.
+      std::erase(it->second.names, "GL_EXT_disjoint_timer_query");
       it->second.names.emplace_back(kSmoothViews);
-      it->second.all.append(kSmoothViews).append(" ");
+      it->second.all.clear();
+      for (const auto& name : it->second.names) it->second.all.append(name).append(" ");
       if (!stand_in_for_smooth_views.exchange(true)) log::info("gles", "This driver draws both eyes at once only without smoothing");
     }
   }
