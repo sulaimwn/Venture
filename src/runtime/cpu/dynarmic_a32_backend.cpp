@@ -337,6 +337,9 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
   // Coprocessor callbacks in this pin have no immediate halt check. Isolate
   // each non-VFP coprocessor instruction, preserving ARM conditions and Thumb
   // IT translation, so an unsupported operation cannot execute a later store.
+  // LinkBlock is what looks for the halt: it stores the next PC on its way out.
+  // CheckHalt does not, so a halt from another thread that arrived at a barrier
+  // (Mono: mcr p15) sent the CPU back to the last computed branch target.
   bool is_coprocessor(bool thumb, VAddr p) {
     if (!accessible(p, 4, kProtRead | kProtExec)) return false;
     std::uint32_t word;
@@ -360,7 +363,7 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
         }
     }
     if (p != start && is_coprocessor(thumb, p)) {
-      ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{ir.current_location}});
+      ir.SetTerm(Dynarmic::IR::Term::LinkBlock{ir.current_location});
       return false;
     }
     return true;
@@ -374,7 +377,7 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
     compiling_mode_ = ir.current_location.CPSR().Value();
     auto next = ir.current_location.AdvancePC(4);
     if (thumb) next = next.AdvanceIT();
-    ir.SetTerm(Dynarmic::IR::Term::CheckHalt{Dynarmic::IR::Term::LinkBlock{next}});
+    ir.SetTerm(Dynarmic::IR::Term::LinkBlock{next});
     return false;
   }
   std::uint64_t MemoryRead(VAddr p, std::size_t size) override {

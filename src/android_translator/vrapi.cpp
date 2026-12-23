@@ -200,7 +200,7 @@ void register_vrapi() {
            "vrapi_temp_LocateSpace", "vrapi_temp_QuerySpaces", "vrapi_temp_SaveSpace"})
     add(*lib, name, [](CallContext& c) { c.return_x(static_cast<std::uint32_t>(abi::unsupported)); });
   add(*lib, "vrapi_GetTrackingSpace", [](CallContext& c) {
-    static const auto core = reinterpret_cast<std::int32_t (*)(Mobile*)>(symbol("vrapi_GetTrackingSpace"));
+    static const auto core = reinterpret_cast<std::int32_t (*)(void*)>(symbol("vrapi_GetTrackingSpace"));
     c.return_x(static_cast<std::uint32_t>(core(nullptr)));
   });
   add(*lib, "vrapi_ShowFatalError", [](CallContext& c) {
