@@ -59,6 +59,8 @@ The Android APK also runs on an ordinary 64-bit phone, without a headset. Import
 
 Expect limits. Games made for tracked hands are awkward by touch, games that need hand tracking, passthrough or 32-bit code do not run, and heavy ones may be slow: lower the resolution in the menu. Google Play Protect may warn about a game built for an older Android; whether to install it is your decision.
 
+Games with only 32-bit code (many from before 2021) run through a translator on phones whose CPU has no 32-bit mode. This is new: such games must use VrApi and OpenGL ES, their first minutes stutter while code is translated, and a game that needs Meta's platform library is refused.
+
 ### Mixed reality (passthrough)
 
 Supported games show your surroundings by default. To stay in VR, turn off **Settings → Runtime → Passthrough (mixed reality)**. See [Mixed Reality](https://github.com/Villagers654/Venture/wiki/Mixed-Reality) for supported setups and streaming options.

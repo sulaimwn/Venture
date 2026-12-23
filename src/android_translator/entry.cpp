@@ -7,6 +7,7 @@
 #include <jni.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
+#include <unistd.h>
 
 #include <chrono>
 #include <cstdlib>
@@ -99,6 +100,9 @@ void developer_options() {
 
 void start(JavaVM* vm, JNIEnv* env) {
   developer_options();
+  // 32-bit code maps and protects 4 KiB pages, which larger ones cannot do.
+  if (const auto page = getpagesize(); page != 4096)
+    throw std::runtime_error(std::format("this device's {} KiB memory pages cannot hold 32-bit code", page / 1024));
   auto helper = env->FindClass("com/venture/runtime/NativeLoader");
   check(env, "com.venture.runtime.NativeLoader");
   const auto device = environment(env, helper);
