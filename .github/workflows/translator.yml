@@ -48,6 +48,9 @@ jobs:
           cmake --build made --target venture_a32 venture_a32_stub
           mkdir -p translator && STRIP=$(find .deps made "$ANDROID_HOME/ndk" -name llvm-strip 2> /dev/null | head -1)
           for lib in libventure_a32.so libventure_a32_stub.so; do "$STRIP" -o translator/$lib "$(find made -name $lib | head -1)"; done
+          mkdir -p symbols && cp "$(find made -name libventure_a32.so | head -1)" symbols/
           cp -r LICENSE LICENSES translator/ && echo "$GITHUB_REPOSITORY $GITHUB_SHA" > translator/SOURCE.txt && ls -la translator
       - uses: actions/upload-artifact@v4
         with: { name: "translator-${{ matrix.abi }}", path: translator, retention-days: 90 }
+      - uses: actions/upload-artifact@v4  # to name the addresses in a crash report
+        with: { name: "symbols-${{ matrix.abi }}", path: symbols, retention-days: 90 }
