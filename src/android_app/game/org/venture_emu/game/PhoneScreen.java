@@ -83,6 +83,7 @@ final class PhoneScreen implements Application.ActivityLifecycleCallbacks, Surfa
 
     @Override
     public void onActivityCreated(Activity a, Bundle state) {
+        PhoneRuntime.loaded();
         a.setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
     }
 

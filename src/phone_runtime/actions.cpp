@@ -5,6 +5,7 @@
 #include "phone_runtime/runtime.h"
 
 #include <algorithm>
+#include <iterator>
 
 namespace venture::phone {
 struct ActionSet : Object {
@@ -47,7 +48,6 @@ constexpr std::string_view kProfiles[]{
     "/interaction_profiles/meta/touch_pro_controller",
     "/interaction_profiles/facebook/touch_controller_pro",
     "/interaction_profiles/valve/index_controller",
-    "/interaction_profiles/bytedance/pico4_controller",
     "/interaction_profiles/hp/mixed_reality_controller",
     "/interaction_profiles/htc/vive_cosmos_controller",
     "/interaction_profiles/microsoft/motion_controller",
@@ -55,6 +55,16 @@ constexpr std::string_view kProfiles[]{
     "/interaction_profiles/htc/vive_controller",
     "/interaction_profiles/khr/simple_controller",
 };
+
+// A Quest refuses the profiles of other makers' extensions, and games made for
+// several headsets go by that: they suggest Pico's first and Quest's only when
+// it is refused.
+bool known_profile(std::string_view profile) {
+  constexpr std::string_view core[]{
+      "/interaction_profiles/google/daydream_controller", "/interaction_profiles/htc/vive_pro",
+      "/interaction_profiles/microsoft/xbox_controller",  "/interaction_profiles/oculus/go_controller"};
+  return std::ranges::find(kProfiles, profile) != std::end(kProfiles) || std::ranges::find(core, profile) != std::end(core);
+}
 
 // 0 or 1 for a hand's top-level path, 2 for none, -1 for another.
 int hand_index(const Instance& instance, XrPath path) {
@@ -131,7 +141,7 @@ API suggest_bindings(XrInstance handle, const XrInteractionProfileSuggestedBindi
   if (g_session && g_session->attached) return XR_ERROR_ACTIONSETS_ALREADY_ATTACHED;
   const auto* profile = instance->text(info->interactionProfile);
   if (!profile) return XR_ERROR_PATH_INVALID;
-  if (!profile->starts_with("/interaction_profiles/")) return XR_ERROR_PATH_UNSUPPORTED;
+  if (!known_profile(*profile)) return XR_ERROR_PATH_UNSUPPORTED;
   std::vector<XrActionSuggestedBinding> bindings(info->suggestedBindings,
                                                  info->suggestedBindings + info->countSuggestedBindings);
   for (const auto& binding : bindings) {

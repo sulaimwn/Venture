@@ -361,9 +361,12 @@ bool play(ANativeActivity* activity, JavaVM* vm) {
     bind(buzz, "/output/haptic");
   }
   XrInteractionProfileSuggestedBinding suggest{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-  suggest.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
   suggest.countSuggestedBindings = std::uint32_t(bindings.size());
   suggest.suggestedBindings = bindings.data();
+  // Games for several headsets try another maker's controllers first, and Quest's when they are refused.
+  suggest.interactionProfile = path("/interaction_profiles/pico/neo3_controller");
+  CHECK(xrSuggestInteractionProfileBindings(g_instance, &suggest) == XR_ERROR_PATH_UNSUPPORTED);
+  suggest.interactionProfile = path("/interaction_profiles/oculus/touch_controller");
   XR(xrSuggestInteractionProfileBindings(g_instance, &suggest));
   XrSessionActionSetsAttachInfo attach{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO, nullptr, 1, &set};
   XR(xrAttachSessionActionSets(session, &attach));

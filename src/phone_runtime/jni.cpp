@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PhoneRuntime.java's side of the phone runtime.
+#include "phone_runtime/game_gles.h"
 #include "phone_runtime/runtime.h"
 
 #include <android/native_window_jni.h>
@@ -60,6 +61,7 @@ NATIVE(void, start)(JNIEnv* env, jclass type, jint width, jint height) {
   publish_view();
   PHONE_LOG("phone runtime ready, %dx%d for each eye", width, height);
 }
+NATIVE(void, loaded)(JNIEnv*, jclass) { adapt_game_gles(); }
 NATIVE(void, surface)(JNIEnv* env, jclass, jobject surface, jint width, jint height) {
   if (width > 0 && height > 0) rig().set_aspect(float(width) / float(height));
   publish_view();

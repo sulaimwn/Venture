@@ -48,6 +48,8 @@ final class PhoneRuntime {
     }
 
     static native void start(int width, int height);
+    /** The game's own libraries are loaded; its activity has not started them. */
+    static native void loaded();
     static native void surface(Surface surface, int width, int height);
     static native void visible(boolean visible);
     static native void look(float yaw, float pitch);

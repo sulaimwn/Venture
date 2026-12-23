@@ -28,7 +28,7 @@ foreach(shader layer.vert layer.frag)
 endforeach()
 
 add_library(venture_phone_runtime SHARED runtime.cpp actions.cpp layers.cpp compositor_gles.cpp compositor_vulkan.cpp
-  jni.cpp ${phone_shaders})
+  game_gles.cpp jni.cpp ${phone_shaders})
 target_include_directories(venture_phone_runtime PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/shaders)
 target_link_libraries(venture_phone_runtime PRIVATE venture_phone_rig android log EGL GLESv3 vulkan)
 set_target_properties(venture_phone_runtime PROPERTIES CXX_VISIBILITY_PRESET hidden VISIBILITY_INLINES_HIDDEN ON)
