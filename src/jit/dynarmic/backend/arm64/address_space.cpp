@@ -150,6 +150,7 @@ void AddressSpace::InvalidateBasicBlocks(const ::Common::unordered_set<IR::Locat
 
         block_entries.erase(iter);
     }
+    SyncPatchedCode();
     // Sites keep only a PC and code: any invalidation empties them all (x64).
     ResetDispatchSites();
 
@@ -310,7 +311,8 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
     Link(block_info);
     RelinkForDescriptor(block.Location(), block_info.entry_point);
 
-    mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
+    patched_code.emplace_back(reinterpret_cast<std::uintptr_t>(block_info.entry_point), block_info.size);
+    SyncPatchedCode();
     ProtectCodeMemory();
 
     RegisterNewBasicBlock(block, block_info);
@@ -319,6 +321,43 @@ EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
         PerfMapRegister(block_info.entry_point, block_info.entry_point + block_info.size, FriendlyName(block.Location()));
 
     return block_info;
+}
+
+// Venture: makes written code visible to instruction fetch, all of it with one
+// pair of barriers. CTR_EL0 says which of the two steps this CPU needs.
+void AddressSpace::SyncPatchedCode() {
+#if defined(__aarch64__) && !defined(__APPLE__) && !defined(_WIN32)
+    if (patched_code.empty()) {
+        return;
+    }
+    std::uint64_t ctr;
+    __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+    const auto each_line = [&](std::size_t line, auto&& function) {
+        for (const auto& [begin, size] : patched_code) {
+            for (std::uintptr_t address = begin & ~(line - 1); address < begin + size; address += line) {
+                function(address);
+            }
+        }
+    };
+    if (!(ctr & (1ull << 28))) {  // IDC: data cache cleaning is not required
+        each_line(std::size_t{4} << ((ctr >> 16) & 15), [](std::uintptr_t address) {
+            __asm__ volatile("dc cvau, %0" : : "r"(address) : "memory");
+        });
+    }
+    __asm__ volatile("dsb ish" : : : "memory");
+    if (!(ctr & (1ull << 29))) {  // DIC: instruction cache invalidation is not required
+        each_line(std::size_t{4} << (ctr & 15), [](std::uintptr_t address) {
+            __asm__ volatile("ic ivau, %0" : : "r"(address) : "memory");
+        });
+        __asm__ volatile("dsb ish" : : : "memory");
+    }
+    __asm__ volatile("isb" : : : "memory");
+#else
+    for (const auto& [begin, size] : patched_code) {
+        mem.invalidate(reinterpret_cast<u32*>(begin), size);
+    }
+#endif
+    patched_code.clear();
 }
 
 void AddressSpace::Link(EmittedBlockInfo& block_info) {
@@ -541,9 +580,12 @@ void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor,
 
             if (auto relocation_iter = block_info.block_relocations.find(target_descriptor); relocation_iter != block_info.block_relocations.end()) {
                 LinkBlockLinks(block_info.entry_point, target_ptr, relocation_iter->second);
+                // Only the branches changed, not the rest of the block.
+                for (const auto& relocation : relocation_iter->second) {
+                    patched_code.emplace_back(reinterpret_cast<std::uintptr_t>(block_info.entry_point) + relocation.code_offset,
+                                              relocation.type == BlockRelocationType::Branch ? 4 : 8);
+                }
             }
-
-            mem.invalidate(reinterpret_cast<u32*>(block_info.entry_point), block_info.size);
         }
     }
 }

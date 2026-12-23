@@ -118,7 +118,10 @@ protected:
     EmittedBlockInfo Emit(IR::Block ir_block);
     void Link(EmittedBlockInfo& block);
     void LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list);
+    // Venture: call SyncPatchedCode once done relinking.
     void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
+    void SyncPatchedCode();
+    std::vector<std::pair<std::uintptr_t, std::size_t>> patched_code;  // begin, size: written, not synchronized yet
 
     FakeCall FastmemCallback(u64 host_pc);
 
