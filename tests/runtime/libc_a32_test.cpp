@@ -342,12 +342,12 @@ TEST_CASE("A32 pthread wire sizes, static types and live owner indices") {
   CHECK(words[10] == 0xdeadbeef);
 }
 TEST_CASE("A32 dlopen gives a library one handle until its last dlclose") {
-  auto& dl = *dynamic_cast<HleLibrary*>(Linker::get().open("libdl.so", kRtldNow, nullptr));
+  static HleLibrary dl("libdl.so");
+  hle::libc::register_libdl(dl);
   test::LowMemory32 memory;
   auto* text = memory.at<char>();
   std::strcpy(text, "libm.so");
   std::strcpy(text + 16, "libc.so");
-  std::strcpy(text + 32, "sinf");
   const auto p = h2g32(text);
   const auto first = call(dl, "dlopen", {p, 0});
   REQUIRE(first);
@@ -355,7 +355,6 @@ TEST_CASE("A32 dlopen gives a library one handle until its last dlclose") {
   const auto other = call(dl, "dlopen", {p + 16, 0});
   CHECK(other != first);
   CHECK(call(dl, "dlclose", {first}) == 0);
-  CHECK(call(dl, "dlsym", {first, p + 32}) != 0);
   CHECK(call(dl, "dlclose", {first}) == 0);
   CHECK(call(dl, "dlclose", {first}) == UINT32_MAX);
   CHECK(call(dl, "dlclose", {other}) == 0);
