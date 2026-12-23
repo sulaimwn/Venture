@@ -174,8 +174,9 @@ void register_vrapi() {
   // and boundary, and Vulkan, whose handles have no 32-bit names here.
   for (auto name : {"vrapi_CreateAndroidSurfaceSwapChain", "vrapi_CreateAndroidSurfaceSwapChain3",
                     "vrapi_CreateAndroidSurfaceSwapChain2", "vrapi_GetTextureSwapChainAndroidSurface", "vrapi_ShowSystemUI",
-                    "vrapi_GetSystemPropertyString", "vrapi_RecenterInputPose", "vrapi_ReturnToHome", "vrapi_DestroySystemVulkan"})
+                    "vrapi_ShowSystemUIWithExtra", "vrapi_RecenterInputPose", "vrapi_ReturnToHome", "vrapi_DestroySystemVulkan"})
     add(*lib, name, [](CallContext& c) { c.return_x(0); });
+  add(*lib, "vrapi_GetSystemPropertyString", [](CallContext& c) { c.return_x(h2g32(low_string(""))); });
   for (auto name : {"vrapi_GetBoundaryVisible", "vrapi_RequestBoundaryVisible", "vrapi_CreateSystemVulkan",
                     "vrapi_GetTextureSwapChainBufferVulkan", "vrapi_GetTextureSwapChainBufferFoveationVulkan"})
     add(*lib, name, [](CallContext& c) { c.return_x(static_cast<std::uint32_t>(abi::unsupported)); });
@@ -192,7 +193,7 @@ void register_vrapi() {
            "vrapi_GetPredictedTracking3", "vrapi_GetSkeletonForHand", "vrapi_GetSystemPropertyInt64Array",
            "vrapi_HandGetMesh", "vrapi_HandGetPose", "vrapi_HandGetSkeleton", "vrapi_SendTrexTestCommand",
            "vrapi_SetAADTLutData", "vrapi_SetAndroidSurfaceParameters", "vrapi_SetHapticVibrationBufferChannel",
-           "vrapi_ShowKeyboardOverlay", "vrapi_ShowSystemUIWithExtra", "vrapi_StartTrackingObjectType",
+           "vrapi_ShowKeyboardOverlay", "vrapi_StartTrackingObjectType",
            "vrapi_StartTrackingObjectType_V1", "vrapi_StopTrackingObjectType", "vrapi_StopTrackingObjectType_V1",
            "vrapi_SubmitFrame2_temp", "vrapi_UpdateFoveation", "vrapi_UpdateHmdInfo",
            "vrapi_temp_CreateSpatialAnchorSpace", "vrapi_temp_DestroySpace", "vrapi_temp_EraseSpace",

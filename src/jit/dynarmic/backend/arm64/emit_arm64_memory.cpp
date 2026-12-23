@@ -1061,8 +1061,8 @@ void EmitExclusiveCheckMemoryAbort(oaknut::CodeGenerator& code, EmitContext& ctx
         return;
     }
     oaknut::Label resume;
-    code.LDAR(Xscratch0, Xhalt);
-    code.TST(Xscratch0, static_cast<u32>(HaltReason::MemoryAbort));
+    code.LDAR(Wscratch0, Xhalt);  // 32 bits: a wider one has to be 8-aligned before Armv8.4
+    code.TST(Wscratch0, static_cast<u32>(HaltReason::MemoryAbort));
     code.B(EQ, resume);
     EmitExclusiveMonitorUnlock(code, ctx);
     ctx.conf.emit_check_memory_abort(code, ctx, inst, resume);

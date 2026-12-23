@@ -270,6 +270,25 @@ TEST_CASE("A32 barrier interrupted by new code elsewhere goes on with the next i
     CHECK(cpu->x(0) == calls); CHECK(cpu->x(1) == calls);
   }
 }
+TEST_CASE("A32 VMSR FPSCR changes the rounding of the very next instructions") {
+  test::A32Memory m; auto backend = make_a32_backend({2, m.query}); auto cpu = backend->create_cpu();
+  auto block = m.arm(0x480, {0xeee10a10,   // vmsr fpscr,r0
+                             0xee300a81,   // vadd.f32 s0,s1,s2
+                             0xeee11a10,   // vmsr fpscr,r1
+                             0xee701a81,   // vadd.f32 s3,s1,s2
+                             svc});
+  const auto run = [&](std::uint32_t first, std::uint32_t second) {
+    cpu->set_fpcr(0); cpu->set_v(0, {std::uint64_t{std::bit_cast<std::uint32_t>(1.0f)} << 32, 0});
+    cpu->set_v(1, {std::bit_cast<std::uint32_t>(0x1p-30f), 0});
+    cpu->set_x(0, first); cpu->set_x(1, second); cpu->set_pstate(0x10); cpu->set_pc(block);
+    REQUIRE(cpu->run() == CpuExit::Svc);
+    return std::pair{std::bit_cast<float>(static_cast<std::uint32_t>(cpu->v(0).lo)), std::bit_cast<float>(static_cast<std::uint32_t>(cpu->v(1).lo >> 32))};
+  };
+  constexpr std::uint32_t nearest = 0, up = 1u << 22;
+  const float above = std::bit_cast<float>(std::bit_cast<std::uint32_t>(1.0f) + 1);
+  CHECK(run(nearest, up) == std::pair{1.0f, above});
+  CHECK(run(up, nearest) == std::pair{above, 1.0f});
+}
 TEST_CASE("A32 fault keeps register, SP, VFP and flag writes made earlier in its block") {
   // Get/set elimination with precise aborts (see the A64 case): earlier writes survive.
   test::A32Memory m; auto backend = make_a32_backend({2, m.query}); auto cpu = backend->create_cpu();
