@@ -27,6 +27,7 @@ struct ProcessConfig {
   // Host locations.
   std::filesystem::path apk;           // downloaded base APK
   std::filesystem::path obb_dir;       // directory containing main.*.obb / patch.*.obb
+  std::filesystem::path outside_dir;   // on a device: what stands for the package's own folders in shared storage, or empty
   // The install's expansion and asset files Venture publishes in obb_dir: read-only to the
   // game, which may create its own files beside them as on Android.
   std::vector<std::string> expansion_files;

@@ -347,13 +347,13 @@ bool bind_method_hooks(JNIEnv* env) {
   env->DeleteLocalRef(hooks);
   return !env->ExceptionCheck();
 }
-void init_bridge(JNIEnv* env) {
+void init_bridge(JNIEnv* env, jclass native_loader) {
   auto strings = env->FindClass("java/lang/String");
   if (!strings) return;
   string_class = static_cast<jclass>(env->NewGlobalRef(strings));
   env->DeleteLocalRef(strings);
   if (!string_class) return;
-  auto cls = env->FindClass("com/venture/runtime/NativeLoader");
+  auto cls = native_loader ? static_cast<jclass>(env->NewLocalRef(native_loader)) : env->FindClass("com/venture/runtime/NativeLoader");
   if (!cls) return;
   loader_class = static_cast<jclass>(env->NewGlobalRef(cls));
   env->DeleteLocalRef(cls);

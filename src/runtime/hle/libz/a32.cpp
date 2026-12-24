@@ -104,6 +104,16 @@ int operation(CallContext& c, GuestAddr address, A... args) {
   a32::write_bytes(address, &w, sizeof(w));
   return result;
 }
+std::uint32_t deflate_bound(CallContext&, GuestAddr address, std::uint32_t source) {
+  if (address)
+    if (auto s = streams.resolve(Token32<Stream>{read(address).state})) {
+      std::lock_guard lock(s->mutex);
+      if (s->host.state) return static_cast<std::uint32_t>(deflateBound(&s->host, source));
+    }
+  return static_cast<std::uint32_t>(deflateBound(Z_NULL, source));
+}
+// Both streams would share what zlib keeps about one. Games' own copies of zlib do this; the system's is not asked.
+int no_copy(GuestAddr, GuestAddr) { return Z_STREAM_ERROR; }
 template<bool Compress>
 int one_shot(GuestAddr dst, GuestAddr dst_size, GuestAddr src, std::uint32_t source, std::int32_t level = Z_DEFAULT_COMPRESSION) {
   std::uint32_t dn;
@@ -141,7 +151,8 @@ void invoke(R (*)(A...), CallContext& c) {
 }
 template<auto F>
 void adapter(const char* name) {
-  a32::register_adapter("libz.so", name, [](CallContext& c) { invoke<F>(F, c); });
+  // Android has not all of zlib: what it keeps to itself no game can call.
+  if (a32::descriptor("libz.so", name)) a32::register_adapter("libz.so", name, [](CallContext& c) { invoke<F>(F, c); });
 }
 int compress_impl(GuestAddr d, GuestAddr dn, GuestAddr s, std::uint32_t sn) { return one_shot<true>(d, dn, s, sn); }
 int compress2_impl(GuestAddr d, GuestAddr dn, GuestAddr s, std::uint32_t sn, std::int32_t level) { return one_shot<true>(d, dn, s, sn, level); }
@@ -156,6 +167,17 @@ void register_adapters(HleLibrary& lib) {
   adapter<&operation<&inflate, false, int>>("inflate"); adapter<&operation<&deflate, false, int>>("deflate");
   adapter<&operation<&inflateEnd, true>>("inflateEnd"); adapter<&operation<&deflateEnd, true>>("deflateEnd");
   adapter<&operation<&inflateReset>>("inflateReset"); adapter<&operation<&deflateReset>>("deflateReset");
+  adapter<&operation<&inflateReset2, false, int>>("inflateReset2");
+  adapter<&operation<&inflateSync>>("inflateSync"); adapter<&operation<&inflateSyncPoint>>("inflateSyncPoint");
+  adapter<&operation<&inflatePrime, false, int, int>>("inflatePrime"); adapter<&operation<&deflatePrime, false, int, int>>("deflatePrime");
+  adapter<&operation<&deflateParams, false, int, int>>("deflateParams"); adapter<&operation<&deflateTune, false, int, int, int, int>>("deflateTune");
+  adapter<&operation<&inflateSetDictionary, false, const Bytef*, uInt>>("inflateSetDictionary");
+  adapter<&operation<&deflateSetDictionary, false, const Bytef*, uInt>>("deflateSetDictionary");
+  adapter<&operation<&inflateGetDictionary, false, Bytef*, uInt*>>("inflateGetDictionary");
+  adapter<&operation<&deflateGetDictionary, false, Bytef*, uInt*>>("deflateGetDictionary");
+  adapter<&operation<&deflatePending, false, unsigned*, int*>>("deflatePending");
+  adapter<&deflate_bound>("deflateBound");
+  adapter<&no_copy>("inflateCopy"); adapter<&no_copy>("deflateCopy");
   adapter<&compress_impl>("compress"); adapter<&compress2_impl>("compress2");
   adapter<&uncompress_impl>("uncompress");
 }

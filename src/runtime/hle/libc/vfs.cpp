@@ -303,6 +303,15 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
     mapped = true;
   }
   if (!mapped) mapped = map(c.guest_native_lib_dir(), c.native_lib_dir, true);
+  // An app that opens games gives each folders of its own. A game may name them as Android would have them.
+  if (!mapped && c.on_device() && !c.outside_dir.empty()) {
+    for (const char* storage : {"/sdcard", "/mnt/sdcard", "/storage/self/primary", "/storage/emulated/0"}) {
+      const auto own = [&](const char* kind) { return storage + std::string("/Android/") + kind + "/" + c.package; };
+      if (!mapped) mapped = map(own("obb"), c.outside_dir / "obb", false) || map(own("media"), c.outside_dir / "media", false) || map(own("data"), c.outside_dir, false);
+    }
+    for (const char* inside : {"/data/data/", "/data/user/0/"})
+      if (!mapped) mapped = map(inside + c.package + "/lib", c.native_lib_dir, true) || map(inside + c.package, c.data_dir, false);
+  }
   // On a device every other path is the device's own, under its own permissions.
   if (!mapped && c.on_device()) {
     for (const auto& root : {c.data_dir, std::filesystem::path("/storage/emulated/0")})
@@ -310,6 +319,13 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
     if (!mapped) {
       out->root = "/";
       out->host = p;
+      // Earlier Androids had a file for each cut of their letters.
+      if (std::error_code none; std::string_view(p).starts_with("/system/fonts/") && !std::filesystem::exists(out->host, none))
+        for (const char* plain : {"/system/fonts/RobotoStatic-Regular.ttf", "/system/fonts/Roboto-Regular.ttf"})
+          if (std::filesystem::exists(plain, none)) {
+            out->host = plain;
+            break;
+          }
     }
     mapped = true;
   }

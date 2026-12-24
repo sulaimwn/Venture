@@ -37,6 +37,10 @@ std::string_view a64_only_reason(std::string_view library, std::string_view symb
 // Explicit Phase-2 adapters still require a descriptor. The caller owns ABI,
 // layouts and token lifetimes; this never infers compatibility from C++ types.
 void register_adapter(std::string_view library, std::string_view symbol, Handler);
+// The same for one that reads the registers itself. No inventory has to describe the function.
+void register_plain(std::string_view library, std::string_view symbol, Handler);
+// The name stands for another function, which has its adapter. Say so before the library gets it.
+void another_name(std::string_view library, std::string_view symbol);
 
 template<class T> bool compatible_type(Type t, bool result = false) {
   using U = std::remove_cv_t<std::remove_reference_t<T>>;

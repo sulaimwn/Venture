@@ -20,6 +20,9 @@ void register_android();   // libandroid.so and the empty libraries games only l
 void register_vrapi();     // libvrapi.so, on the arm64 libvrapi.so beside this library
 void register_openxr();    // libopenxr_loader.so, likewise
 void register_avatars();   // libovravatarloader.so, which finds no avatars
+void register_more();       // what else 32-bit libraries call, in the libraries above and Android's others
+// The 32-bit address of `find`, the app's own void* (*)(const char* name) for Meta's Platform SDK.
+std::uint32_t platform_lookup(void* find);
 void register_native_activity(HleLibrary&);  // the rest of libandroid.so: loopers, assets, input, NativeActivity
 
 // Enters a loaded library as Android's NativeActivity does; `activity` is Android's record of it.

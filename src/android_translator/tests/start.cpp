@@ -3,6 +3,7 @@
 // offers is there under the names 32-bit libraries use. A name that lacks its
 // description stops every 32-bit game, so this runs after each build.
 #include <cstring>
+#include <fstream>
 #include <iostream>
 #include <string>
 
@@ -14,7 +15,7 @@
 #include "gfx/dispatch.h"
 #include "platform/low_memory.h"
 
-int main() try {
+int main(int argc, char** argv) try {
   using namespace venture;
   process_config().package = "com.example.game";
   process_config().abi = "armeabi-v7a";
@@ -54,11 +55,41 @@ int main() try {
                            "AConfiguration_getLanguage", "ANativeActivity_setWindowFormat", "ANativeActivity_finish"})
     find("libandroid.so", name);
   find("libc.so", "pthread_mutex_lock");
+  if (!a32_host::platform_lookup(nullptr)) ++missing, std::cout << "no lookup of Meta's functions\n";
   if (const auto key = find("libmediandk.so", "AMEDIAFORMAT_KEY_BIT_RATE"))
     if (const auto text = *g2h<std::uint32_t>(key); std::strcmp(g2h<const char>(text), "bitrate")) {
       ++missing;
       std::cout << "AMEDIAFORMAT_KEY_BIT_RATE is " << g2h<const char>(text) << '\n';
     }
+  // Given a file with a name at the start of each line: which of them no library offers, or cannot carry out. With "all", all of the latter.
+  if (argc > 1 && !std::strcmp(argv[1], "all")) {
+    for (const char* library : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libEGL.so", "libOpenSLES.so", "libmediandk.so", "libstdc++.so"})
+      if (const auto* offered = dynamic_cast<HleLibrary*>(Linker::get().open(library, kRtldNow, nullptr)))
+        for (const auto& [name, address] : offered->functions())
+          if (!offered->callable_symbol(name)) std::cout << "not carried out (" << library << "): " << name << '\n';
+  } else if (argc > 1) {
+    std::ifstream list(argv[1]);
+    for (std::string line; std::getline(list, line);) {
+      const auto name = line.substr(0, line.find(' '));
+      std::string there;
+      bool works = false;
+      for (const char* library : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libEGL.so", "libGLESv1_CM.so", "libGLESv2.so", "libGLESv3.so",
+                                  "libOpenSLES.so", "libOpenMAXAL.so", "libmediandk.so", "libstdc++.so", "libaaudio.so", "libcamera2ndk.so", "libjnigraphics.so",
+                                  "libnativewindow.so", "libvulkan.so", "libvrapi.so", "libopenxr_loader.so", "libovravatarloader.so"}) {
+        Library* opened = nullptr;
+        try {
+          opened = Linker::get().open(library, kRtldNow, nullptr);
+        } catch (const std::exception&) {
+          continue;
+        }
+        const auto* offered = dynamic_cast<HleLibrary*>(opened);
+        if (!offered) continue;
+        if (offered->hle_symbol(name) || offered->find_symbol(name)) there = library;
+        works |= offered->callable_symbol(name) != 0;
+      }
+      if (!works) std::cout << (there.empty() ? "nowhere: " : "not carried out (" + there + "): ") << line << '\n';
+    }
+  }
   std::cout << (missing ? "some names are missing" : "the translator starts, and its names are there") << std::endl;
   std::_Exit(missing != 0);
 } catch (const std::exception& e) {

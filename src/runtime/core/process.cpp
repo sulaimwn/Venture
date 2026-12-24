@@ -308,8 +308,8 @@ std::filesystem::path resolve_guest_path(std::string_view path) {
   const auto& config = process_config();
   if (config.on_device()) {
     if (!path.starts_with('/')) return {};
-    if (below(path, config.device_lib_dir))
-      return config.native_lib_dir / paths::from_utf8(path.substr(std::min(path.size(), config.device_lib_dir.size() + 1)));
+    for (const auto& folder : {config.device_lib_dir, config.outside_dir.empty() ? std::string() : "/data/data/" + config.package + "/lib"})
+      if (!folder.empty() && below(path, folder)) return config.native_lib_dir / paths::from_utf8(path.substr(std::min(path.size(), folder.size() + 1)));
     return paths::from_utf8(path);
   }
   if (path == config.guest_apk_path()) return config.apk;

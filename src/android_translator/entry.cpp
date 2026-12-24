@@ -4,6 +4,7 @@
 // each 32-bit one it finds a stand-in of the same name (stub.c), which comes
 // here. Everything the game's code then loads itself goes through the guest
 // linker.
+#include <dlfcn.h>
 #include <jni.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
@@ -57,6 +58,7 @@ void a32_host::register_libraries() {
   register_vrapi();
   register_openxr();
   register_avatars();
+  register_more();
   java::register_jni_library();
 }
 namespace {
@@ -66,7 +68,7 @@ namespace {
 constexpr std::uint64_t guest_memory = 2048ull << 20, guest_heap_size = 1024ull << 20;
 
 struct Environment {
-  std::string package, apk, libraries, data, cache;
+  std::string package, apk, libraries, data, cache, outside;
 };
 std::string text(JNIEnv* env, jobjectArray array, jsize index) {
   auto string = static_cast<jstring>(env->GetObjectArrayElement(array, index));
@@ -88,7 +90,8 @@ Environment environment(JNIEnv* env, jclass helper) {
   check(env, "NativeLoader.environment");
   auto values = static_cast<jobjectArray>(env->CallStaticObjectMethod(helper, method));
   check(env, "NativeLoader.environment()");
-  Environment out{text(env, values, 0), text(env, values, 1), text(env, values, 2), text(env, values, 3), text(env, values, 4)};
+  Environment out{text(env, values, 0), text(env, values, 1), text(env, values, 2), text(env, values, 3), text(env, values, 4),
+                  env->GetArrayLength(values) > 5 ? text(env, values, 5) : ""};
   env->DeleteLocalRef(values);
   return out;
 }
@@ -110,12 +113,19 @@ void developer_options() {
   }
 }
 
-void start(JavaVM* vm, JNIEnv* env) {
+// The app's helper. Android's own classes, which open a game without Java code of its own, do not see it: `loader` does.
+jclass find_helper(JNIEnv* env, jobject loader) {
+  if (!loader) return env->FindClass("com/venture/runtime/NativeLoader");
+  const auto load = env->GetMethodID(env->GetObjectClass(loader), "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;");
+  return static_cast<jclass>(env->CallObjectMethod(loader, load, env->NewStringUTF("com.venture.runtime.NativeLoader")));
+}
+
+void start(JavaVM* vm, JNIEnv* env, jobject game_loader) {
   developer_options();
   // 32-bit code maps and protects 4 KiB pages, which larger ones cannot do.
   if (const auto page = getpagesize(); page != 4096)
     throw std::runtime_error(std::format("this device's {} KiB memory pages cannot hold 32-bit code", page / 1024));
-  auto helper = env->FindClass("com/venture/runtime/NativeLoader");
+  auto helper = find_helper(env, game_loader);
   check(env, "com.venture.runtime.NativeLoader");
   const auto device = environment(env, helper);
   log::info("a32", "Translating the 32-bit libraries of {}", device.package);
@@ -126,6 +136,7 @@ void start(JavaVM* vm, JNIEnv* env) {
   config.device_lib_dir = device.libraries;
   config.data_dir = device.data;
   config.guest_cache_dir = device.cache;
+  config.outside_dir = device.outside;
   // The translator's own files: extracted libraries, by the APK they came from.
   struct stat apk{};
   if (stat(device.apk.c_str(), &apk)) throw std::runtime_error("cannot read " + device.apk);
@@ -149,7 +160,7 @@ void start(JavaVM* vm, JNIEnv* env) {
   freeze_process_isa();
 
   java::set_host_vm(vm);
-  java::init_bridge(env);
+  java::init_bridge(env, helper);
   check(env, "the JNI bridge");
   a32_host::register_libraries();
   process_image::publish();
@@ -162,6 +173,14 @@ void start(JavaVM* vm, JNIEnv* env) {
   auto loader = env->CallObjectMethod(helper, env->GetMethodID(type, "getClassLoader", "()Ljava/lang/ClassLoader;"));
   check(env, "the game's class loader");
   java::set_app_class_loader(loader);
+  // An app that stands in for Meta's store app as well has this function, and a helper that takes the 32-bit one.
+  if (auto* const phone = dlopen("libopenxr_loader.so", RTLD_NOW))
+    if (auto* const find = dlsym(phone, "platform_function")) {
+      const auto take = env->GetStaticMethodID(helper, "platform", "(J)V");
+      check(env, "NativeLoader.platform");
+      env->CallStaticVoidMethod(helper, take, static_cast<jlong>(a32_host::platform_lookup(find)));
+      check(env, "NativeLoader.platform()");
+    }
   env->DeleteLocalRef(loader);
   env->DeleteLocalRef(type);
   env->DeleteLocalRef(helper);
@@ -182,12 +201,12 @@ void start(JavaVM* vm, JNIEnv* env) {
 
 namespace {
 // Starts the translator with the first library. Says what is wrong, or nothing.
-std::string started(JavaVM* vm, JNIEnv* env) {
+std::string started(JavaVM* vm, JNIEnv* env, jobject loader = nullptr) {
   static std::mutex mutex;
   static std::optional<std::string> failure;  // empty string: started
   std::lock_guard lock(mutex);
   if (!failure) try {
-    venture::start(vm, env);
+    venture::start(vm, env, loader);
     failure = "";
   } catch (const std::exception& e) {
     failure = e.what();
@@ -214,13 +233,13 @@ extern "C" __attribute__((visibility("default"))) void venture_a32_native_activi
   auto* const env = a32_host::activity_env(activity);
   JavaVM* vm = nullptr;
   std::string error = "Java's VM is not there";
-  if (env->GetJavaVM(&vm) == JNI_OK) error = started(vm, env);
-  if (error.empty()) try {
+  if (env->GetJavaVM(&vm) == JNI_OK) try {
     // Android's own class makes this call: the game's class loader is that of its screen.
     java::LocalFrame frame(env);
     auto type = env->GetObjectClass(a32_host::activity_object(activity));
     auto loader = env->CallObjectMethod(type, env->GetMethodID(env->GetObjectClass(type), "getClassLoader", "()Ljava/lang/ClassLoader;"));
-    if (java::load_guest_library(library, loader, &error)) return a32_host::create_native_activity(library, activity, saved, size);
+    error = started(vm, env, loader);
+    if (error.empty() && java::load_guest_library(library, loader, &error)) return a32_host::create_native_activity(library, activity, saved, size);
   } catch (const std::exception& e) {
     error = e.what();
   }

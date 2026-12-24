@@ -40,7 +40,7 @@ add_custom_command(OUTPUT ${generated}/gl_dispatch.cpp
   DEPENDS ${PROJECT_SOURCE_DIR}/tools/codegen/gl_thunks.py
   VERBATIM)
 enable_language(ASM)
-add_library(venture_a32 SHARED entry.cpp android.cpp native_activity.cpp audio.cpp graphics.cpp vrapi.cpp openxr.cpp avatars.cpp
+add_library(venture_a32 SHARED entry.cpp android.cpp native_activity.cpp audio.cpp graphics.cpp vrapi.cpp openxr.cpp avatars.cpp platform.cpp more.cpp
   ${runtime}/hle/libandroid/assets.cpp ${runtime}/hle/libandroid/configuration.cpp
   ${runtime}/hle/libandroid/looper.cpp ${runtime}/hle/libandroid/input.cpp
   ${runtime}/android/package_assets.cpp ${runtime}/android/handles32.cpp

@@ -1,5 +1,6 @@
 #include "common/environment.h"
 #include "core/a32_abi.h"
+#include "core/process.h"
 #include "core/linker.h"
 #include "core/low_address_space.h"
 #include "core/error.h"
@@ -12,6 +13,7 @@
 #include <format>
 #include <map>
 #include <mutex>
+#include <set>
 
 namespace venture::hle::a32 {
 namespace {
@@ -220,6 +222,12 @@ const Descriptor* descriptor(std::string_view library, std::string_view symbol) 
         {"libovravatar.so", "<avatar driver lookup>", {Kind::Ptr, "void *"}, name, false, "Venture Avatar SDK 1 driver"},
         {"libovravatar.so", "<no avatar>", {Kind::Ptr, "void *"}, {}, false, "Venture Avatar SDK 1 driver"}};
     for (const auto& entry : driver) if (entry.symbol == symbol) return &entry;
+  }
+  // What an Android app answers in place of Meta's store app. Its handlers read
+  // the registers themselves (src/android_translator/platform.cpp).
+  if (library == "libovrplatform.so") {
+    static constexpr Descriptor any{"libovrplatform.so", "", {Kind::U64, "", 0, 4}, {}, false, "OVR_Platform.h"};
+    return &any;
   }
   // bionic's libc.map.txt keeps tkill (int tkill(int tid, int sig)) as an
   // export the NDK headers no longer declare. Mono suspends threads with it
@@ -521,12 +529,23 @@ void register_adapter(std::string_view library, std::string_view symbol, Handler
   auto& r = registry(); std::lock_guard lock(r.mutex);
   r.adapters.insert_or_assign({std::string(library), std::string(symbol)}, handler);
 }
+void register_plain(std::string_view library, std::string_view symbol, Handler handler) {
+  auto& r = registry(); std::lock_guard lock(r.mutex);
+  r.adapters.insert_or_assign({std::string(library), std::string(symbol)}, handler);
+}
+void another_name(std::string_view library, std::string_view symbol) {
+  auto& r = registry(); std::lock_guard lock(r.mutex);
+  r.rows.insert_or_assign({std::string(library), std::string(symbol)}, Coverage{std::string(library), std::string(symbol), true, true, "another function's name"});
+}
 void prepare(FunctionInfo& info) {
   info.a32 = descriptor(info.library, info.name);
   auto& r = registry(); std::lock_guard lock(r.mutex);
   auto key = std::pair(info.library, info.name);
+  static constexpr Descriptor undescribed{"", "", {Kind::U64, "", 0, 4}, {}, false, "its adapter reads the registers"};
+  if (!info.a32 && r.adapters.contains(key)) info.a32 = &undescribed;
   Coverage row{info.library, info.name, info.a32 != nullptr, false, "descriptor missing"};
-  const auto reason = a64_only_reason(info.library, info.name);
+  // Those have no adapter in this project's own libraries; an app's translator may bring one.
+  const auto reason = r.adapters.contains(key) ? std::string_view() : a64_only_reason(info.library, info.name);
   if (!reason.empty())
     row.reason = "A64-only: " + std::string(reason);
   Handler selected = diagnostic;
@@ -557,6 +576,16 @@ void fail(CallContext& ctx, int error) {
 }
 void diagnostic(CallContext& ctx) {
   const auto* d = ctx.info().a32;
+  // On a phone the game goes on with nothing for an answer: most ask for such things by the way.
+  if (process_config().on_device()) {
+    static std::mutex mutex;
+    static std::set<const FunctionInfo*> told;
+    if (std::lock_guard lock(mutex); told.insert(&ctx.info()).second)
+      log::error("a32-abi", "{}!{} is not carried out; the game hears 0", ctx.info().library, ctx.info().name);
+    ctx.thread().set_errno(err::kENOSYS);
+    ctx.return_x(0); ctx.return_x1(0);
+    return;
+  }
   std::string types;
   if (d) for (auto type : d->arguments) types += std::format(" {}<{}>", kind_name(type.kind), type.tag);
   log::error("a32-abi", "unsupported {}!{}({}) -> {}; descriptor {}; adapter required",
