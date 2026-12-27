@@ -23,6 +23,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/mman.h>
 #include <sys/random.h>
 #include <sys/select.h>
 #include <sys/socket.h>
@@ -240,6 +241,28 @@ void names(const std::string& home) {
   } else CHECK(access("/system/etc/security", F_OK));
 }
 
+// Two databases' connections to one file, as SQLite's journal has them.
+void shared_file(const std::string& home) {
+  const auto path = home + "/shared.db-shm";
+  const int file = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0600);
+  CHECK(file >= 0 && !ftruncate(file, 32768));
+  const auto map = [&](int how, off_t from) { return static_cast<char*>(mmap(nullptr, 16384, how, MAP_SHARED, file, from)); };
+  auto *one = map(PROT_READ | PROT_WRITE, 16384), *two = map(PROT_READ | PROT_WRITE, 16384), *written = map(PROT_WRITE, 0);
+  CHECK(one != MAP_FAILED && two != MAP_FAILED && written != MAP_FAILED);
+  if (one != MAP_FAILED && two != MAP_FAILED && written != MAP_FAILED) {
+    strcpy(one + 5000, "one"), strcpy(written, "zero");
+    char text[5]{};
+    CHECK(!strcmp(two + 5000, "one") && pread(file, text, 4, 16384 + 5000) == 4 && !strcmp(text, "one"));
+    CHECK(pwrite(file, "two", 4, 16384) == 4 && !strcmp(one, "two"));
+    __atomic_fetch_add(reinterpret_cast<int*>(one + 100), 7, __ATOMIC_SEQ_CST);
+    CHECK(__atomic_load_n(reinterpret_cast<int*>(two + 100), __ATOMIC_SEQ_CST) == 7 && !msync(one, 16384, MS_SYNC));
+    CHECK(!munmap(one, 16384) && !munmap(two, 16384) && !munmap(written, 16384) && pread(file, text, 5, 0) == 5 && !strcmp(text, "zero"));
+  }
+  close(file), unlink(path.c_str());
+  auto* memory = static_cast<char*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
+  CHECK(memory != MAP_FAILED && !*memory && (*memory = 1, !munmap(memory, 4096)));
+}
+
 // Android only writes a line about each of these mistakes.
 void references(JNIEnv* env) {
   const auto text = env->NewStringUTF("four");
@@ -419,6 +442,7 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("numbers"), numbers();
   SAY("packed files"), packed(home);
   SAY("odd names"), names(home);
+  SAY("a shared file"), shared_file(home);
   SAY("media"), media(home);
   if (activity->env) SAY("references"), references(activity->env);
   else SAY("headset"), headset();  // start.cpp's

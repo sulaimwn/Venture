@@ -10,6 +10,7 @@
 #include "core/thread_runtime.h"
 #include "core/tls32.h"
 #include "core/token32.h"
+#include "platform/low_memory.h"
 #include "platform/memory.h"
 #include "hle/libc/libc_a.h"
 #include "hle/libc/vfs.h"
@@ -365,8 +366,70 @@ TEST_CASE("A32 read-only native file views restore placeholders at page boundari
   auto shared = as.map_shared_file(cleanup.fd, 4096, kProtRead, kMapShared, 0, "readonly shared");
   REQUIRE(shared > 0);
   CHECK(*g2h<char>(shared + 17) == bytes[17]);
-  CHECK(as.map_shared_file(cleanup.fd, 4096, 3, kMapShared, 0, "writable shared") == -err::kEOPNOTSUPP);
+  CHECK(as.map_shared_file(cleanup.fd, 4096, 3, kMapShared, 0, "writable shared") ==
+        (platform::writable_file_views ? -err::kEACCES : -err::kEOPNOTSUPP));  // opened for reading
+  CHECK(as.protect(shared, 4096, 3) == -err::kEACCES);
   REQUIRE(as.unmap(shared, 4096) == 0);
+}
+TEST_CASE("A32 writable shared files and their mappings are the same bytes" * doctest::skip(!platform::writable_file_views)) {
+  auto path = std::filesystem::temp_directory_path() /
+              ("venture-a32-shared-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
+  std::ofstream(path, std::ios::binary) << std::string(4 * 4096 + 100, 'a');
+  int error = 0;
+  auto file = hle::libc::host::open({"file", path, path.parent_path()}, 2, 0600, &error);
+  REQUIRE(file);
+  const int fd = file->duplicate_host_fd();
+  REQUIRE(fd >= 0);
+  auto& as = AddressSpace::get();
+  const auto in_file = [&](std::uint64_t at) {
+    char out = 0;
+    return file->pread(&out, 1, at) == 1 ? out : '?';
+  };
+  // Two mappings of one file, as two connections to a database have them.
+  const auto p = as.map_shared_file(fd, 2 * 4096, 3, kMapShared, 4096, "writable shared");
+  const auto q = as.map_shared_file(fd, 4 * 4096 + 100, kProtRead, kMapShared, 0, "readable shared");
+  REQUIRE(p > 0); REQUIRE(q > 0);
+  CHECK(as.is_guest_accessible(p, 2 * 4096, true));
+  CHECK_FALSE(as.is_guest_accessible(q, 1, true));
+  *g2h<char>(p + 5) = 'b';
+  *g2h<char>(p + 4096 + 6) = 'c';
+  CHECK(in_file(4096 + 5) == 'b');
+  CHECK(in_file(2 * 4096 + 6) == 'c');
+  CHECK(*g2h<char>(q + 4096 + 5) == 'b');
+  CHECK(file->pwrite("d", 1, 4096 + 7) == 1);
+  CHECK(*g2h<char>(p + 7) == 'd');
+  CHECK(*g2h<char>(q + 4 * 4096 + 99) == 'a');
+  CHECK(*g2h<char>(q + 4 * 4096 + 100) == 0);
+  CHECK(as.sync(p, 2 * 4096, true) == 0);
+  // The file is open for writing, so either mapping may turn writable.
+  REQUIRE(as.protect(p, 4096, kProtRead) == 0);
+  CHECK_FALSE(as.is_guest_accessible(p, 1, true));
+  REQUIRE(as.protect(p, 4096, 3) == 0);
+  REQUIRE(as.protect(q, 4096, 3) == 0);
+  *g2h<char>(p + 8) = 'e';
+  *g2h<char>(q) = 'f';
+  CHECK(in_file(4096 + 8) == 'e');
+  CHECK(in_file(0) == 'f');
+  // Given back in parts; what remains still is the file's.
+  REQUIRE(as.unmap(p, 4096) == 0);
+  *g2h<char>(p + 4096 + 9) = 'g';
+  CHECK(in_file(2 * 4096 + 9) == 'g');
+  REQUIRE(as.unmap(p, 2 * 4096) == 0);
+  REQUIRE(as.unmap(q, 5 * 4096) == 0);
+  CHECK_FALSE(as.is_guest_accessible(p + 4096, 1, false));
+  // A private view of it stays private.
+  const auto view = as.map_readonly_file(fd, 4096, kProtRead, 0, "private");
+  REQUIRE(view > 0);
+  CHECK(as.protect(view, 4096, 3) == -err::kEACCES);
+  REQUIRE(as.unmap(view, 4096) == 0);
+  // Memory shared with nobody is ordinary memory.
+  const auto own = as.map(0, 4096, 3, kMapShared | kMapAnonymous, nullptr, 0, "[anon]");
+  REQUIRE(own > 0);
+  *g2h<char>(own) = 1;
+  REQUIRE(as.unmap(own, 4096) == 0);
+  platform::close_host_fd(fd);
+  file.reset();
+  std::filesystem::remove(path);
 }
 TEST_CASE("A32 immutable cache and scoped mutable storage stay low") {
   auto* text = low_string("Venture");

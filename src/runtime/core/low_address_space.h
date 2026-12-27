@@ -16,11 +16,13 @@ bool active();
 Layout layout();
 std::int64_t map(GuestAddr, std::uint64_t, std::uint32_t, std::uint32_t, const AddressSpace::FileReader*,
                  std::uint64_t, std::string_view, std::uint64_t alignment = kGuestPageSize);
+// `shared`: the guest's own MAP_SHARED, through which it may write where the host can (platform::writable_file_views).
 std::int64_t map_file(int fd, std::uint64_t size, std::uint32_t prot, std::uint64_t offset,
-                      std::string_view name);
+                      std::string_view name, bool shared = false);
 std::int64_t unmap(GuestAddr, std::uint64_t);
 std::int64_t protect(GuestAddr, std::uint64_t, std::uint32_t);
 std::int64_t advise(GuestAddr, std::uint64_t, int);
+std::int64_t sync(GuestAddr, std::uint64_t, bool synchronous);
 GuestAddr allocate(std::uint64_t, std::uint32_t, std::string_view, std::uint64_t);
 // The guest heap's first arena, not accessible yet: `size` bytes, or in steps
 // of `least` less, so that a game can still reserve much memory in one piece

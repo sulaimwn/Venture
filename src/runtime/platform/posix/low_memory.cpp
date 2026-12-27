@@ -155,13 +155,13 @@ bool restore_placeholder(GuestAddr p, std::uint64_t n, bool) {
   return exact_none(p, n, MAP_FIXED) != MAP_FAILED;
 }
 int replace_file_placeholder(int fd, GuestAddr p, std::uint64_t n, std::uint64_t off, std::uint32_t prot) {
-  if (prot & kProtWrite) return -err::kEOPNOTSUPP;
   struct stat st{};
   if (fstat(fd, &st)) return -err::kEBADF;
   if (off >= static_cast<std::uint64_t>(st.st_size) || n > align_up(st.st_size - off, 4096))
     return -err::kEOPNOTSUPP;
-  auto view = mmap(g2h(p), n, (prot & (kProtRead | kProtExec)) ? PROT_READ : PROT_NONE,
-                   MAP_SHARED | MAP_FIXED, fd, static_cast<off_t>(off));
+  // The JIT reads guest code, the host never executes it.
+  const int host = prot & kProtWrite ? PROT_READ | PROT_WRITE : prot & (kProtRead | kProtExec) ? PROT_READ : PROT_NONE;
+  auto view = mmap(g2h(p), n, host, MAP_SHARED | MAP_FIXED, fd, static_cast<off_t>(off));
   return view == g2h(p) ? 0 : errno == EACCES ? -err::kEACCES : -err::kENOMEM;
 }
 }  // namespace venture::platform

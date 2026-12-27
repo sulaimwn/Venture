@@ -31,6 +31,7 @@ constexpr GuestAddr mmap_base = task_size - (128ull << 20);
 struct Backing {
   std::uint64_t size;
   bool file = false;
+  bool shared = false;  // the guest's own shared mapping of the file, not a view that stands for a private one
 };
 struct State {
   std::mutex mutex;
@@ -278,6 +279,8 @@ std::int64_t map_locked(State& s, GuestAddr hint, std::uint64_t n, std::uint32_t
                              kMapNoReserve | kMapGrowDown | 0x800 | 0x1000 | kMapStack;
   if (flags & ~supported) return -err::kEOPNOTSUPP;
   if ((flags & kMapGrowDown) && (!(flags & kMapAnonymous) || (flags & kMapShared))) return -err::kEINVAL;
+  // Nobody shares it: the guest is one process, which cannot fork.
+  if ((flags & kMapShared) && (flags & kMapAnonymous)) flags ^= kMapShared | kMapPrivate;
   if (flags & kMapShared) {
     log::warn("memory", "A32 MAP_SHARED unavailable: {}", name);
     return -err::kEOPNOTSUPP;
@@ -395,9 +398,9 @@ bool grow_stack(GuestAddr p, std::uint32_t access, std::uint64_t stack_limit) {
   s.snapshot.publish(s.regions, p, end);
   return true;
 }
-std::int64_t map_file(int fd, std::uint64_t n, std::uint32_t prot, std::uint64_t off, std::string_view name) {
+std::int64_t map_file(int fd, std::uint64_t n, std::uint32_t prot, std::uint64_t off, std::string_view name, bool shared) {
   if (!n || n > limit - 65536 || (off & 4095) || (prot & ~7u)) return -err::kEINVAL;
-  if (prot & kProtWrite) return -err::kEOPNOTSUPP;
+  if ((prot & kProtWrite) && !(shared && platform::writable_file_views)) return -err::kEOPNOTSUPP;
   n = align_up(n, 4096);
   if (off > UINT64_MAX - n) return -err::kEOVERFLOW;
   auto& s = state();
@@ -416,7 +419,7 @@ std::int64_t map_file(int fd, std::uint64_t n, std::uint32_t prot, std::uint64_t
       return error;
     }
     s.placeholders.erase(p + i);
-    s.backing.emplace(p + i, Backing{4096, true});
+    s.backing.emplace(p + i, Backing{4096, true, shared});
   }
   take_gap(s, p, n);
   s.regions.emplace(p, MemoryRegion{p, n, prot, std::string(name), off});
@@ -444,24 +447,28 @@ std::int64_t protect(GuestAddr p, std::uint64_t n, std::uint32_t requested) {
   if (end == p) return -err::kENOMEM;
   const bool partial = end < p + n;
   n = end - p;
-  bool writable_file = false;
-  each_backing(s, p, n, [&](auto, auto, bool file) {
-    writable_file |= file && (requested & kProtWrite);
-    return true;
-  });
-  if (writable_file) return -err::kEACCES;
+  if (requested & kProtWrite) {
+    auto it = s.backing.upper_bound(p);
+    if (it != s.backing.begin()) --it;
+    for (; it != s.backing.end() && it->first < p + n; ++it)
+      if (it->second.file && !(it->second.shared && platform::writable_file_views) && it->first + it->second.size > p)
+        return -err::kEACCES;
+  }
   split(s, p);
   split(s, p + n);
   for (auto it = s.regions.lower_bound(p); it != s.regions.end() && it->first < p + n; ++it) {
     auto& r = it->second;
     const auto prot = region_protection(r, requested);
+    bool refused = false;
     if (!each_backing(s, r.start, r.size, [&](auto p, auto n, bool file) {
           // Guest instructions are read by the JIT, never executed as host code.
-          // A read-only file section need not have host execute permission.
-          auto host_prot = file && (prot & kProtExec) ? kProtRead : prot;
-          return (file || platform::commit(p, n, prot)) && platform::protect(p, n, host_prot);
+          // A file section need not have host execute permission.
+          auto host_prot = file && (prot & kProtExec) ? (prot & ~kProtExec) | kProtRead : prot;
+          if ((file || platform::commit(p, n, prot)) && platform::protect(p, n, host_prot)) return true;
+          refused = file && (prot & kProtWrite);  // the file was opened for reading alone
+          return false;
         }))
-      return -err::kENOMEM;
+      return refused ? -err::kEACCES : -err::kENOMEM;
     auto old = r.prot;
     r.prot = prot;
     s.maps_dirty = true;
@@ -496,6 +503,20 @@ std::int64_t advise(GuestAddr p, std::uint64_t n, int advice) {
       return -err::kENOMEM;
   }
   return 0;
+}
+std::int64_t sync(GuestAddr p, std::uint64_t n, bool synchronous) {
+  if (p & 4095) return -err::kEINVAL;
+  if (!n) return 0;
+  n = align_up(n, 4096);
+  auto& s = state();
+  profile::TimedLock lock(s.mutex);
+  if (!covered(s, p, n)) return -err::kENOMEM;
+  int error = 0;
+  each_backing(s, p, n, [&](auto p, auto n, bool file) {
+    if (file) error = platform::sync_shared_file(p, n, synchronous);
+    return !error;
+  });
+  return error;
 }
 GuestAddr allocate(std::uint64_t n, std::uint32_t prot, std::string_view name, std::uint64_t alignment) {
   if (!alignment || (alignment & (alignment - 1)) || alignment >= limit) return 0;

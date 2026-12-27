@@ -37,7 +37,13 @@ bool split_placeholder(GuestAddr base, std::uint64_t first_size);
 bool coalesce_placeholders(GuestAddr base, std::uint64_t size);
 bool replace_placeholder(GuestAddr base, std::uint64_t size);
 bool restore_placeholder(GuestAddr base, std::uint64_t size, bool file_view);
-// Read-only file view; no writable shared mappings or high-address fallback.
+// Whether the view of a shared file can be written.
+#ifdef _WIN32
+inline constexpr bool writable_file_views = false;
+#else
+inline constexpr bool writable_file_views = true;
+#endif
+// View of a shared file, without a fallback to high addresses.
 int replace_file_placeholder(int fd, GuestAddr base, std::uint64_t size, std::uint64_t offset,
                              std::uint32_t prot);
 }  // namespace venture::platform

@@ -10,6 +10,7 @@
 #include "cpu/a32_backend.h"
 #include "cpu/native_a64.h"
 #include "cpu/kuser.h"
+#include "platform/low_memory.h"
 #include "platform/memory.h"
 #include "common/log.h"
 #include <algorithm>
@@ -532,7 +533,7 @@ std::int64_t AddressSpace::map_shared_file(int fd, std::uint64_t size, std::uint
   if (a32_policy) {
     if ((flags & 3) != kMapShared || (flags & ~(kMapShared | kMapNoReserve | 0x800u | 0x1000u)))
       return -err::kEOPNOTSUPP;
-    if (!(prot & kProtWrite)) return low32::map_file(fd, size, prot, offset, name);
+    if (!(prot & kProtWrite) || platform::writable_file_views) return low32::map_file(fd, size, prot, offset, name, true);
     log::warn("memory", "A32 writable shared file mmap unavailable: {}", name);
     return -err::kEOPNOTSUPP;
   }
@@ -559,10 +560,7 @@ std::int64_t AddressSpace::map_shared_file(int fd, std::uint64_t size, std::uint
   return view.address;
 }
 std::int64_t AddressSpace::sync(GuestAddr p, std::uint64_t size, bool synchronous) {
-  if (a32_policy) {
-    if (p & 4095) return -err::kEINVAL;
-    return !size || low32::covered(p, size) ? 0 : -err::kENOMEM;
-  }
+  if (a32_policy) return low32::sync(p, size, synchronous);
   if ((p & 4095) || (size && !valid_range(p, size))) return -err::kEINVAL;
   if (!size) return 0;
   auto& s = state(); profile::TimedLock lock(s.mutex);

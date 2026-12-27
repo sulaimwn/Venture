@@ -206,6 +206,10 @@ TEST_CASE("A32 JNI tables, refs and every invocation family use tokens") {
   other.join();
   invoke("DeleteLocalRef", args({promoted}));
   CHECK_THROWS_AS(jni32::object(promoted), std::invalid_argument);
+  // Twice, and as another kind: ART only logs either.
+  invoke("DeleteLocalRef", args({promoted}));
+  invoke("DeleteLocalRef", args({global}));
+  CHECK(invoke("GetObjectRefType", args({global})).x0 == JNIGlobalRefType);
   invoke("DeleteWeakGlobalRef", args({weak}));
   invoke("DeleteGlobalRef", args({global}));
   CHECK_THROWS_AS(jni32::object(global), std::invalid_argument);
