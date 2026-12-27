@@ -6,7 +6,7 @@
 //     when it crashes.
 //   VENTURE_GL_FRAME=40  so many seconds after the start all calls of one
 //     frame, and for those that draw: onto what, from what, and the picture's
-//     colour in five places.
+//     colour in five places; and what layers VrApi gets of it.
 #include <EGL/egl.h>
 #include <GLES3/gl32.h>
 #include <GLES2/gl2ext.h>
@@ -31,6 +31,7 @@
 #include "android_translator/host.h"
 #include "common/environment.h"
 #include "common/log.h"
+#include "hle/vrapi/abi32.h"
 
 namespace venture::a32_host {
 namespace {
@@ -175,6 +176,35 @@ void tell(std::string_view why) {
   log::warn("gles", "{}{}", why, calls && !calls->empty() ? "; the calls before it:" : "");
   if (calls) for (const auto& call : *calls) log::warn("gles", "  {}", call);
 }
+// What VrApi gets to show: from where a picture is, what part of it, and how the rays of an eye meet it.
+void layers(GuestAddr frame) {
+  const auto read = [](GuestAddr at, auto& out) { hle::a32::read_bytes(at, &out, sizeof(out)); };
+  const auto texture = [](const auto& t) {
+    std::string out = std::format("chain {:#x} picture {}, part {} {} {} {}, rays", t.chain, t.index, t.rect.x, t.rect.y, t.rect.width, t.rect.height);
+    for (const auto& row : t.tan_angles.m) out += std::format(" ({} {} {} {})", row[0], row[1], row[2], row[3]);
+    return out;
+  };
+  namespace vr = hle::vrapi::abi32;
+  vr::Submit all;
+  read(frame, all);
+  for (std::uint32_t i = 0; i < std::min(all.layer_count, 16u); ++i) {
+    std::uint32_t at = 0;
+    read(all.layers + 4ull * i, at);
+    vr::LayerHeader head;
+    read(at, head);
+    log::info("frame", "  layer {}: type {}, flags {:#x}, blending {} {}", i, head.type, head.flags, head.src_blend, head.dst_blend);
+    if (head.type != 1 && head.type != 3 && head.type != 17) continue;
+    vr::Projection flat;
+    vr::Cylinder curved;
+    if (head.type == 1) read(at, flat); else read(at, curved);
+    const auto& pose = (head.type == 1 ? flat.head : curved.head).pose;
+    const auto& q = pose.orientation;
+    const auto& p = pose.position;
+    log::info("frame", "    drawn from {} {} {}, turned {} {} {} {}", p.x, p.y, p.z, q.x, q.y, q.z, q.w);
+    for (int eye = 0; eye < 2; ++eye)
+      log::info("frame", "    eye {}: {}", eye, head.type == 1 ? texture(flat.textures[eye]) : texture(curved.textures[eye]));
+  }
+}
 void heard(CallContext& c, bool before) {
   const std::string_view library = c.info().library, name = c.info().name;
   if (library != "libGLESv2.so" && library != "libEGL.so" && library != "libvrapi.so" && library != "libopenxr_loader.so") return;
@@ -187,6 +217,7 @@ void heard(CallContext& c, bool before) {
         hle::a32::ArgCursor32 words(c.cpu());
         first = {words.word(), words.word()};
       } catch (const hle::a32::AbiError&) { first = {}; }
+    if (recorded && name == "vrapi_SubmitFrame2") try { layers(c.x(1)); } catch (const hle::a32::AbiError&) {}
     return;
   }
   if (!calls || calls->empty()) return;
@@ -199,7 +230,7 @@ void heard(CallContext& c, bool before) {
   if (recorded) {
     log::info("frame", "{}", calls->back());
     const bool draws = name.starts_with("glDraw") && !name.starts_with("glDrawBuffers");
-    if ((draws || name.starts_with("glClear") || name.starts_with("glBlit")) && eglGetCurrentContext() != EGL_NO_CONTEXT) {
+    if ((draws || name == "glClear" || name.starts_with("glClearBuffer") || name.starts_with("glBlit")) && eglGetCurrentContext() != EGL_NO_CONTEXT) {
       asks = true;
       if (draws) log::info("frame", "  {}; {}", manner(), source());
       log::info("frame", "  {}", target());
