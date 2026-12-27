@@ -30,6 +30,7 @@
 #include "core/process.h"
 #include "core/process_image.h"
 #include "core/process_runtime.h"
+#include "core/signals.h"
 #include "core/startup_stack.h"
 #include "core/thread_runtime.h"
 #include "cpu/cpu.h"
@@ -101,7 +102,7 @@ Environment environment(JNIEnv* env, jclass helper) {
 }
 
 // Developer options as on a PC, where they are environment variables:
-// adb shell setprop debug.venture.a32 "VENTURE_TRACE_GL=1 VENTURE_TRACE_A32_HLE=1"
+// adb shell setprop debug.venture.a32 "VENTURE_GL_DEBUG=1 VENTURE_TRACE_A32_HLE=1"
 void developer_options() {
   char value[PROP_VALUE_MAX]{};
   if (__system_property_get("debug.venture.a32", value) <= 0) return;
@@ -197,6 +198,7 @@ void start(JavaVM* vm, JNIEnv* env, jobject game_loader) {
       for (;;) {
         std::this_thread::sleep_for(period);
         signals::try_log_guest_threads_raw("periodic", true);
+        signals::log_guest_threads("where they come from");
       }
     }).detach();
   const auto layout = low32::layout();

@@ -9,6 +9,7 @@
 #include "platform/memory.h"
 #include "common/log.h"
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <format>
 #include <map>
@@ -599,20 +600,35 @@ void diagnostic(CallContext& ctx) {
   ctx.thread().set_errno(err::kENOSYS);
   signals::deliver_synchronous(ctx.thread(), {signals::kSigSys, 1, ctx.cpu().pc() - ctx.cpu().trap_instruction_size()});
 }
-void trace_enter(CallContext& ctx) {
-  if (!trace(ctx) || !ctx.info().a32) return;
-  ArgCursor32 cursor(ctx.cpu()); std::string args;
-  for (auto type : ctx.info().a32->arguments) { if (!args.empty()) args += ", "; args += display(type, cursor.next(type)); }
+namespace { std::atomic<void (*)(CallContext&, bool)> watcher{nullptr}; }
+void watch_calls(void (*w)(CallContext&, bool)) { watcher = w; }
+std::string described(CallContext& ctx) {
+  std::string args;
   // Never dereference strings, buffers, tokens or callback addresses in traces.
+  if (ctx.info().a32) try {
+      ArgCursor32 cursor(ctx.cpu());
+      for (auto type : ctx.info().a32->arguments) { if (!args.empty()) args += ", "; args += display(type, cursor.next(type)); }
+    } catch (const AbiError&) { args += "?"; }
+  return std::format("{}({})", ctx.info().name, args);
+}
+std::string described_result(CallContext& ctx) {
+  if (!ctx.info().a32 || ctx.info().a32->result.kind == Kind::Void) return {};
+  auto type = ctx.info().a32->result;
+  auto bits = static_cast<std::uint32_t>(ctx.x(0)) | (is_wide(type.kind) ? ctx.x(1) << 32 : 0);
+  return display(type, extend(type, bits));
+}
+void trace_enter(CallContext& ctx) {
+  if (const auto w = watcher.load(std::memory_order_relaxed)) [[unlikely]] w(ctx, true);
+  if (!trace(ctx) || !ctx.info().a32) return;
   const auto lr = ctx.cpu().lr();
   const auto* caller = Linker::get().library_at(lr & ~GuestAddr{1});
-  log::info("a32-hle", "{}!{}({}) from {}+{:#x}", ctx.info().library, ctx.info().name, args, caller ? caller->soname() : "?",
+  log::info("a32-hle", "{}!{} from {}+{:#x}", ctx.info().library, described(ctx), caller ? caller->soname() : "?",
             std::uint64_t(lr - (caller ? caller->load_bias : 0)));
 }
 void trace_leave(CallContext& ctx) {
+  if (const auto w = watcher.load(std::memory_order_relaxed)) [[unlikely]] w(ctx, false);
   if (!trace(ctx) || !ctx.info().a32) return;
-  auto type = ctx.info().a32->result;
-  auto bits = static_cast<std::uint32_t>(ctx.x(0)) | (is_wide(type.kind) ? ctx.x(1) << 32 : 0);
-  log::info("a32-hle", "{}!{} -> {}", ctx.info().library, ctx.info().name, display(type, extend(type, bits)));
+  const auto result = described_result(ctx);
+  log::info("a32-hle", "{}!{} -> {}", ctx.info().library, ctx.info().name, result.empty() ? "Void" : result);
 }
 } // namespace venture::hle::a32

@@ -25,6 +25,7 @@ void register_more();       // what else 32-bit libraries call, in the libraries
 std::uint32_t platform_lookup(void* find);
 void register_native_activity(HleLibrary&);  // the rest of libandroid.so: loopers, assets, input, NativeActivity
 void register_media(HleLibrary&);  // the functions of libmediandk.so
+void listen_to_driver();  // in a context that has become the thread's: developer options for what it draws (driver_log.cpp)
 
 // Enters a loaded library as Android's NativeActivity does; `activity` is Android's record of it.
 void create_native_activity(const char* library, void* activity, const void* saved, std::size_t size);

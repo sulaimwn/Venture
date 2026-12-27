@@ -16,6 +16,11 @@ void prepare(FunctionInfo&); // called once, only at A32 registration
 void diagnostic(CallContext&);
 void trace_enter(CallContext&);
 void trace_leave(CallContext&);
+// Is told of every call that has an adapter, before and after it.
+void watch_calls(void (*watcher)(CallContext&, bool before));
+// The call in words: its name, and what the game gave it; what it gets back, nothing for a void function.
+std::string described(CallContext&);
+std::string described_result(CallContext&);
 void fail(CallContext&, int error);
 void read_bytes(GuestAddr, void*, std::size_t);
 void write_bytes(GuestAddr, const void*, std::size_t);

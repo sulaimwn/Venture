@@ -133,6 +133,11 @@ EGLBoolean get_configs(EGLDisplay d, std::uint32_t* out, EGLint capacity, EGLint
   if (out) walks_configs = true;
   return configs(d, nullptr, out, capacity, count, false);
 }
+EGLBoolean make_current(EGLDisplay d, EGLSurface draw, EGLSurface read, EGLContext context) {
+  const auto ok = eglMakeCurrent(d, draw, read, context);
+  if (ok && context) a32_host::listen_to_driver();
+  return ok;
+}
 EGLSurface create_window_surface(EGLDisplay d, EGLConfig config, std::uintptr_t window, const EGLint* attributes) {
   auto* native = static_cast<ANativeWindow*>(a32_host::named_object(a32_host::Kind::window, static_cast<std::uint32_t>(window)));
   if (!native) {
@@ -586,7 +591,7 @@ void register_graphics() {
   EGL(eglCreateWindowSurface, create_window_surface);
   EGL(eglCreatePbufferSurface, eglCreatePbufferSurface);
   EGL(eglDestroySurface, destroy_surface);
-  EGL(eglMakeCurrent, eglMakeCurrent);
+  EGL(eglMakeCurrent, make_current);
   EGL(eglGetCurrentContext, eglGetCurrentContext);
   EGL(eglGetCurrentDisplay, eglGetCurrentDisplay);
   EGL(eglGetCurrentSurface, eglGetCurrentSurface);
