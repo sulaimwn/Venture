@@ -264,7 +264,7 @@ const Descriptor* descriptor(std::string_view library, std::string_view symbol) 
         f64{Kind::F64, "", 0, 8};
     static constexpr Type frame[]{mobile, u64}, event[]{{Kind::Layout, "ovrEventHeader", 0, 4}},
         create2[]{i32, i32, i32, i32, i32, i32}, create3[]{i32, i64, i32, i32, i32, i32},
-        create4[]{{Kind::Layout, "ovrSwapChainCreateInfo", 0, 4}},
+        create4[]{{Kind::Layout, "ovrSwapChainCreateInfo", 0, 4}}, surface2[]{i32, i32, {Kind::U8, "bool", 0, 4}}, surface3[]{i32, i32, u64},
         sampler[]{chain, {Kind::Layout, "ovrTextureSamplerState", 0, 4}},
         foveation[]{chain, i32, {Kind::Ptr, "VkImage *", 8, 4}, {Kind::Ptr, "uint32_t *", 4, 4}, {Kind::Ptr, "uint32_t *", 4, 4}},
         color[]{mobile, {Kind::Layout, "ovrHmdColorDesc", 0, 4}}, headset[]{mobile},
@@ -278,8 +278,9 @@ const Descriptor* descriptor(std::string_view library, std::string_view symbol) 
         {"libvrapi.so", "vrapi_CreateTextureSwapChain2", chain, create2, false, source},
         {"libvrapi.so", "vrapi_CreateTextureSwapChain3", chain, create3, false, source},
         {"libvrapi.so", "vrapi_CreateTextureSwapChain4", chain, create4, false, source},
-        // Always null (hle/vrapi/register.cpp), so its arguments are not read.
-        {"libvrapi.so", "vrapi_CreateAndroidSurfaceSwapChain3", chain, {}, false, source},
+        // Always null on a PC (hle/vrapi/register.cpp).
+        {"libvrapi.so", "vrapi_CreateAndroidSurfaceSwapChain2", chain, surface2, false, source},
+        {"libvrapi.so", "vrapi_CreateAndroidSurfaceSwapChain3", chain, surface3, false, source},
         {"libvrapi.so", "vrapi_GetTextureSwapChainBufferFoveationVulkan", i32, foveation, false, source},
         {"libvrapi.so", "vrapi_GetTextureSwapChainSamplerState", i32, sampler, false, source},
         {"libvrapi.so", "vrapi_SetTextureSwapChainSamplerState", i32, sampler, false, source},

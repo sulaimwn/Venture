@@ -19,12 +19,10 @@
 #include <string>
 #include <string_view>
 #include <thread>
-#include <tuple>
-#include <type_traits>
 #include <vector>
 
 #include "android_translator/host.h"
-#include "core/a32_abi.h"
+#include "android_translator/plain.h"
 #include "core/guest_storage.h"
 #include "core/libc_host_files.h"
 #include "core/linker.h"
@@ -35,41 +33,10 @@
 namespace venture::a32_host {
 namespace {
 using hle::CallContext;
-using hle::a32::ArgCursor32;
 using hle::libc::allocate;
 using hle::libc::deallocate;
 using hle::libc::set_error;
 constexpr int kAgain = 11, kNoChild = 10, kInvalid = 22, kNoTerminal = 25, kNoSuchCall = 38;  // Linux' numbers
-
-struct Address { std::uint32_t at = 0; };  // of something of the game's
-
-template <class T> T take(CallContext& c, ArgCursor32& at) {
-  if constexpr (std::is_same_v<T, CallContext&>) return c;
-  else if constexpr (std::is_same_v<T, Address>) return Address{at.word()};
-  else if constexpr (std::is_pointer_v<T>) {
-    const auto place = at.word();
-    return place ? g2h<std::remove_pointer_t<T>>(place) : nullptr;
-  } else if constexpr (sizeof(T) == 8) return std::bit_cast<T>(at.pair());
-  else return static_cast<T>(at.word());
-}
-template <class T> void give(CallContext& c, T value) {
-  if constexpr (std::is_same_v<T, Address>) c.return_x(value.at);
-  else if constexpr (std::is_pointer_v<T>) c.return_x(value ? h2g32(value) : 0);
-  else if constexpr (sizeof(T) == 8) {
-    const auto bits = std::bit_cast<std::uint64_t>(value);
-    c.return_x(static_cast<std::uint32_t>(bits));
-    c.return_x1(static_cast<std::uint32_t>(bits >> 32));
-  } else c.return_x(static_cast<std::uint32_t>(value));
-}
-template <auto F> struct Plain;
-template <class R, class... A, R (*F)(A...)> struct Plain<F> {
-  static void call(CallContext& c) {
-    ArgCursor32 at(c.cpu(), c.registers32());
-    std::tuple<A...> arguments{take<A>(c, at)...};
-    if constexpr (std::is_void_v<R>) std::apply(F, arguments);
-    else give(c, std::apply(F, arguments));
-  }
-};
 
 HleLibrary* library(const char* name) { return dynamic_cast<HleLibrary*>(Linker::get().open(name, kRtldNow, nullptr)); }
 std::uint32_t call(CallContext& c, std::uint32_t function, std::initializer_list<std::uint64_t> arguments) {
@@ -427,8 +394,6 @@ int unpack(Bytef* out, std::uint32_t* out_size, const Bytef* in, std::uint32_t* 
 }
 
 // --- Their names ----------------------------------------------------------------------
-struct Function { std::string_view name; hle::Handler handler; };
-#define PLAIN(name, function) {name, &Plain<&function>::call}
 constexpr Function kLibc[]{
     PLAIN("__FD_SET_chk", set_file), PLAIN("__FD_CLR_chk", clear_file), PLAIN("__FD_ISSET_chk", has_file), PLAIN("__cmsg_nxthdr", next_control),
     PLAIN("__recvfrom_chk", receive_from), PLAIN("getifaddrs", list_interfaces), PLAIN("freeifaddrs", free_interfaces),
@@ -459,7 +424,6 @@ constexpr Function kAndroid[]{
     PLAIN("ATrace_isEnabled", nothing), PLAIN("ATrace_beginSection", nothing), PLAIN("ATrace_endSection", nothing),
     PLAIN("ATrace_beginAsyncSection", nothing), PLAIN("ATrace_endAsyncSection", nothing), PLAIN("ATrace_setCounter", nothing),
 };
-#undef PLAIN
 // With what comes after the other's arguments: a language, or the size of a buffer. A long double is a double here.
 constexpr struct { const char *name, *known; } kOthers[]{
     {"__poll_chk", "poll"}, {"__readlink_chk", "readlink"}, {"__readlinkat_chk", "readlinkat"}, {"__fgets_chk", "fgets"}, {"bcmp", "memcmp"},

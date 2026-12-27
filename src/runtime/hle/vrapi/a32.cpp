@@ -1,3 +1,4 @@
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <format>
@@ -220,6 +221,28 @@ void input_tracking(CallContext &ctx) {
     store(out, abi32::Tracking{tracking.status, 0, tracking.head});
   ctx.return_x(r);
 }
+// VrApi_Input.h's kinds of devices that have records here. A hand's and a
+// gamepad's hold no pointers and lie the same on both sides.
+enum : std::uint32_t { remote_device = 4, gamepad_device = 16, hand_device = 32 };
+static_assert(sizeof(abi::HandCapabilities) == 16 && sizeof(abi::HandState) == 64 &&
+              offsetof(abi::HandState, pinch) == 16);
+// Up to its second stick; what follows is reserved and not the same in every SDK.
+struct GamepadState {
+  abi::InputStateHeader header;
+  std::uint32_t buttons;
+  float left_trigger, right_trigger;
+  abi::Vec2 left_stick, right_stick;
+};
+constexpr std::size_t gamepad_state_size = offsetof(GamepadState, right_stick) + sizeof(abi::Vec2);
+static_assert(gamepad_state_size == 44);
+template <class State>
+void read_state(CallContext &ctx, const abi::InputStateHeader &header, std::size_t size) {
+  State value{};
+  value.header = header;
+  auto r = guest::vrapi_GetCurrentInputState(resolve<abi::Mobile>(ctx.x(0)), ctx.x(1), &value.header);
+  if (r == abi::success) a32::write_bytes(ctx.x(2), &value, size);
+  ctx.return_x(r);
+}
 void input_state(CallContext &ctx) {
   auto out = ctx.x(2);
   if (!out) {
@@ -227,7 +250,9 @@ void input_state(CallContext &ctx) {
     return;
   }
   auto header = load<abi::InputStateHeader>(out);
-  if (header.type != 4) {
+  if (header.type == hand_device) return read_state<abi::HandState>(ctx, header, sizeof(abi::HandState));
+  if (header.type == gamepad_device) return read_state<GamepadState>(ctx, header, gamepad_state_size);
+  if (header.type != remote_device) {
     ctx.return_x(abi::no_device);
     return;
   }
@@ -251,7 +276,15 @@ void input_capabilities(CallContext &ctx) {
     return;
   }
   auto header = load<abi::InputHeader>(out);
-  if (header.type != 4) {
+  if (header.type == hand_device || header.type == gamepad_device) {
+    // Two words follow the header for either: a hand's two masks, a gamepad's mask and its buttons.
+    abi::HandCapabilities value{header};
+    auto r = guest::vrapi_GetInputDeviceCapabilities(resolve<abi::Mobile>(ctx.x(0)), &value.header);
+    if (r == abi::success) store(out, value);
+    ctx.return_x(r);
+    return;
+  }
+  if (header.type != remote_device) {
     ctx.return_x(abi::no_device);
     return;
   }
@@ -274,8 +307,7 @@ void enumerate_input(CallContext &ctx) {
   }
   auto mobile = resolve<abi::Mobile>(ctx.x(0));
   auto wanted = std::uint32_t(ctx.x(1));
-  // First Contact's 1.21 input ABI supports tracked remotes. Do not advertise
-  // newer hand records until their A32 layouts and entry points are supported.
+  // Only the kinds whose records are carried over (input_state).
   for (std::uint32_t index = 0;; ++index) {
     abi::InputHeader header{};
     auto r = guest::vrapi_EnumerateInputDevices(mobile, index, &header);
@@ -283,7 +315,7 @@ void enumerate_input(CallContext &ctx) {
       ctx.return_x(r);
       return;
     }
-    if (header.type == 4 && wanted-- == 0) {
+    if ((header.type == remote_device || header.type == hand_device || header.type == gamepad_device) && wanted-- == 0) {
       store(ctx.x(2), header);
       ctx.return_x(abi::success);
       return;
@@ -358,7 +390,8 @@ void submit(CallContext &ctx) {
       break;
     case 3:
     // OVRPlugin's quad (17) has the cylinder layout (layers.cpp): UE4's stereo
-    // layers, such as Relic Seeker's cursor and menus.
+    // layers, such as Relic Seeker's cursor and menus. So has the later sphere (10).
+    case 10:
     case 17:
       storage[i] = layer<abi32::Cylinder, abi::Cylinder>(p);
       break;
@@ -399,23 +432,27 @@ void legacy_submit(CallContext &ctx) {
     guest::vrapi_SubmitFrame(resolve<abi::Mobile>(ctx.x(0)), nullptr);
     return;
   }
-  auto w = load<abi32::LegacyFrame>(ctx.x(1));
   // OVRPlugin's VrApi 1.13 path (Darknet, Land's End, Space Time) passes a type 0x10000001
   // record whose second word points to the ovrFrameParms; it lies just before the record.
-  // What sits in the record's layer-count slot is not a count: it can read 0..4 (Art Plunge,
-  // Esper, Claro), so the record is followed whatever that slot holds.
-  if (std::uint32_t(w.type) == 0x10000001u) {
-    if (const auto inner = load<std::uint32_t>(ctx.x(1) + 4)) {
-      const auto frame = load<abi32::LegacyFrame>(inner);
-      if (frame.layer_count >= 0 && frame.layer_count <= 4) {
-        static std::once_flag followed;
-        std::call_once(followed, [&] {
-          log::info("vrapi", "SubmitFrame: A32 frame type {:#x} at {:#x} refers to its ovrFrameParms at {:#x}",
-                    std::uint32_t(w.type), std::uint32_t(ctx.x(1)), inner);
-        });
-        w = frame;
-      }
-    }
+  // For a sky off its centre it puts one of type 0x10000002 into the chain as well.
+  // What sits in a record's layer-count slot is not a count: it can read 0..4 (Art Plunge,
+  // Esper, Claro), so the records are followed whatever that slot holds.
+  const auto first = std::uint32_t(ctx.x(1));
+  auto at = first;
+  for (int links = 0; links < 4; ++links) {
+    const auto [type, next] = load<std::array<std::uint32_t, 2>>(at);
+    if ((type != 0x10000001u && type != 0x10000002u) || !next) break;
+    at = next;
+  }
+  auto w = load<abi32::LegacyFrame>(at);
+  if (at != first) {
+    if (w.layer_count >= 0 && w.layer_count <= 4) {
+      static std::once_flag followed;
+      std::call_once(followed, [&] {
+        log::info("vrapi", "SubmitFrame: A32 frame type {:#x} at {:#x} refers to its ovrFrameParms at {:#x}",
+                  load<std::uint32_t>(first), first, at);
+      });
+    } else w = load<abi32::LegacyFrame>(first);
   }
   abi::LegacyFrame n{};
   n.type = w.type;
@@ -473,6 +510,14 @@ void legacy_submit(CallContext &ctx) {
     }
   }
   guest::vrapi_SubmitFrame(resolve<abi::Mobile>(ctx.x(0)), &n);
+}
+// The hands' functions under the names of their first version, which took a
+// device's number (3 or 4) where the later ones take a side (1 or 2).
+std::int32_t hand_skeleton(abi::Mobile *mobile, std::uint32_t device, std::uint32_t *out) {
+  return guest::vrapi_GetHandSkeleton(mobile, std::int32_t(device) - 2, out);
+}
+std::int32_t hand_mesh(abi::Mobile *mobile, std::uint32_t device, std::uint32_t *out) {
+  return guest::vrapi_GetHandMesh(mobile, std::int32_t(device) - 2, out);
 }
 void point(CallContext &ctx) {
   a32::ArgCursor32 c(ctx.cpu());
@@ -554,7 +599,20 @@ void register_a32_adapters() {
   FORWARD(vrapi_GetHandPose);
   FORWARD(vrapi_GetHandSkeleton);
   FORWARD(vrapi_GetHandMesh);
+#ifdef __ANDROID__
+  FORWARD(vrapi_CreateAndroidSurfaceSwapChain);
+  FORWARD(vrapi_CreateAndroidSurfaceSwapChain2);
+  FORWARD(vrapi_CreateAndroidSurfaceSwapChain3);
+  add("vrapi_GetTextureSwapChainAndroidSurface", guarded<[](CallContext &ctx) {
+        ctx.return_x(guest::android_surface(resolve<abi::TextureSwapChain>(ctx.x(0))));
+      }>);
+#endif
 #undef FORWARD
+  add("vrapi_HandGetPose", guarded<forward<&guest::vrapi_GetHandPose>>);
+  add("vrapi_HandGetSkeleton", guarded<forward<&hand_skeleton>>);
+  add("vrapi_HandGetMesh", guarded<forward<&hand_mesh>>);
+  add("vrapi_GetSkeletonForHand", guarded<forward<&guest::vrapi_GetHandSkeleton>>);
+  add("vrapi_GetMeshForHand", guarded<forward<&guest::vrapi_GetHandMesh>>);
   add("vrapi_SetTrackingTransform", guarded<set_tracking_transform>);
   add("vrapi_Initialize", guarded<initialize>);
   add("vrapi_EnterVrMode", guarded<enter>);

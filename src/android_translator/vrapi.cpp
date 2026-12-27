@@ -7,11 +7,13 @@
 #include <jni.h>
 #include <unistd.h>
 
+#include <map>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
 
 #include "android_translator/host.h"
+#include "android_translator/plain.h"
 #include "common/log.h"
 #include "core/guest_storage.h"
 #include "core/process.h"
@@ -61,7 +63,9 @@ FORWARD(TextureSwapChain*, vrapi_CreateTextureSwapChain2,
         (std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d, std::int32_t e, std::int32_t f), (a, b, c, d, e, f))
 FORWARD(TextureSwapChain*, vrapi_CreateTextureSwapChain,
         (std::int32_t a, std::int32_t b, std::int32_t c, std::int32_t d, std::int32_t e, bool f), (a, b, c, d, e, f))
-FORWARD(void, vrapi_DestroyTextureSwapChain, (TextureSwapChain* a), (a))
+FORWARD(TextureSwapChain*, vrapi_CreateAndroidSurfaceSwapChain, (std::int32_t a, std::int32_t b), (a, b))
+FORWARD(TextureSwapChain*, vrapi_CreateAndroidSurfaceSwapChain2, (std::int32_t a, std::int32_t b, bool c), (a, b, c))
+FORWARD(TextureSwapChain*, vrapi_CreateAndroidSurfaceSwapChain3, (std::int32_t a, std::int32_t b, std::uint64_t c), (a, b, c))
 FORWARD(std::int32_t, vrapi_GetTextureSwapChainLength, (TextureSwapChain* a), (a))
 FORWARD(std::uint32_t, vrapi_GetTextureSwapChainHandle, (TextureSwapChain* a, std::int32_t b), (a, b))
 FORWARD(void, vrapi_SetTextureSwapChainHandle, (TextureSwapChain* a, std::int32_t b, std::uint32_t c), (a, b, c))
@@ -100,6 +104,35 @@ FORWARD(ColorDesc, vrapi_GetHmdColorDesc, (Mobile* a), (a))
 FORWARD(std::int32_t, vrapi_SetClientColorDesc, (Mobile* a, const ColorDesc* b), (a, b))
 #undef FORWARD
 #undef CORE
+namespace {
+std::mutex surfaces_mutex;
+std::map<const TextureSwapChain*, std::uint32_t> surfaces;
+}  // namespace
+std::uint32_t android_surface(TextureSwapChain* chain) {
+  std::lock_guard lock(surfaces_mutex);
+  if (const auto known = surfaces.find(chain); known != surfaces.end()) return known->second;
+  static const auto core = reinterpret_cast<jobject (*)(TextureSwapChain*)>(symbol("vrapi_GetTextureSwapChainAndroidSurface"));
+  auto* const env = java::env_no_attach();
+  const auto surface = env && chain ? core(chain) : nullptr;
+  if (!surface) return 0;
+  // Plug-ins keep it for as long as the chain, from any thread.
+  const auto token = java::jni32::reference(env->NewGlobalRef(surface), JNIGlobalRefType);
+  surfaces.emplace(chain, token);
+  return token;
+}
+void vrapi_DestroyTextureSwapChain(TextureSwapChain* chain) {
+  std::uint32_t surface = 0;
+  {
+    std::lock_guard lock(surfaces_mutex);
+    if (const auto known = surfaces.find(chain); known != surfaces.end()) {
+      surface = known->second;
+      surfaces.erase(known);
+    }
+  }
+  if (surface) java::jni32::delete_reference(surface, JNIGlobalRefType);  // nothing, if the game has done so
+  static const auto core = reinterpret_cast<decltype(&vrapi_DestroyTextureSwapChain)>(symbol("vrapi_DestroyTextureSwapChain"));
+  core(chain);
+}
 std::int32_t vrapi_SetPerfThread(Mobile* mobile, std::int32_t type, std::uint32_t tid) {
   // The guest counts its threads itself; the core wants the kernel's number.
   // Games name the calling thread; another one's hint is dropped.
@@ -159,6 +192,11 @@ void haptic_event(std::string_view, XrSession, const XrHapticActionInfo&, float,
 }  // namespace venture::xr
 
 namespace venture::a32_host {
+namespace {
+// The Gear VR's app framework asks for notes that its developers left on their phones.
+Address local_preference(Address, Address unset) { return unset; }
+void set_local_preference(Address, Address) {}
+}  // namespace
 void register_vrapi() {
   using hle::CallContext;
   using namespace hle::vrapi;
@@ -170,18 +208,24 @@ void register_vrapi() {
     hle::a32::ResultWriter32(c.cpu()).scalar({hle::a32::Kind::F64}, std::bit_cast<std::uint64_t>(guest::vrapi_GetTimeInSeconds()));
   });
   add(*lib, "vrapi_GetVersionString", [](CallContext& c) { c.return_x(h2g32(low_string("Venture VrApi compatibility 1.1"))); });
-  // What the arm64 library refuses as well: Android surfaces, the system's UI
-  // and boundary, and Vulkan, whose handles have no 32-bit names here.
-  for (auto name : {"vrapi_CreateAndroidSurfaceSwapChain", "vrapi_CreateAndroidSurfaceSwapChain3",
-                    "vrapi_CreateAndroidSurfaceSwapChain2", "vrapi_GetTextureSwapChainAndroidSurface", "vrapi_ShowSystemUI",
-                    "vrapi_ShowSystemUIWithExtra", "vrapi_RecenterInputPose", "vrapi_ReturnToHome", "vrapi_DestroySystemVulkan"})
+  // What the arm64 library refuses as well: the system's UI and boundary, and
+  // Vulkan, whose handles have no 32-bit names here.
+  for (auto name : {"vrapi_ShowSystemUI", "vrapi_ShowSystemUIWithExtra", "vrapi_RecenterInputPose", "vrapi_ReturnToHome",
+                    "vrapi_DestroySystemVulkan"})
     add(*lib, name, [](CallContext& c) { c.return_x(0); });
   add(*lib, "vrapi_GetSystemPropertyString", [](CallContext& c) { c.return_x(h2g32(low_string(""))); });
   for (auto name : {"vrapi_GetBoundaryVisible", "vrapi_RequestBoundaryVisible", "vrapi_CreateSystemVulkan",
                     "vrapi_GetTextureSwapChainBufferVulkan", "vrapi_GetTextureSwapChainBufferFoveationVulkan"})
     add(*lib, name, [](CallContext& c) { c.return_x(static_cast<std::uint32_t>(abi::unsupported)); });
-  // Later additions, which the arm64 library refuses, too. The linker starts the game's own copy
-  // of the library for any name that is missing here, and that looks for a headset's driver.
+  for (const auto& one : {Function PLAIN("ovr_GetLocalPreferenceValueForKey", local_preference),
+                          Function PLAIN("ovr_SetLocalPreferenceValueForKey", set_local_preference)}) {
+    hle::a32::register_plain("libvrapi.so", one.name, one.handler);
+    lib->add_function(one.name, hle::make_thunk("libvrapi.so", one.name, one.handler));
+  }
+  // What else such a library has under these names answers 0 and is told in the log. The game's
+  // own copy of it would look for a headset's driver, or stop because nobody initialized it.
+  lib->set_api({"vrapi_", "ovr_"});
+  // Later additions, which the arm64 library refuses, too.
   for (auto name : {
            "vrapi_AnchorKeyboardOverlay", "vrapi_BeginCaptureSection", "vrapi_BodyConfigBodyTracking",
            "vrapi_BodyConfigHandTracking", "vrapi_BodyGetPose", "vrapi_BodyGetSkeleton", "vrapi_BodyGetState",
@@ -189,10 +233,9 @@ void register_vrapi() {
            "vrapi_CaptureScalar", "vrapi_CloseKeyboardOverlay", "vrapi_CreateTextureSwapChainCrossProcess",
            "vrapi_EndCaptureSection", "vrapi_EnumerateSupportedTrackedObjectTypes",
            "vrapi_EnumerateSupportedTrackedObjectTypes_V1", "vrapi_GetBodyPose", "vrapi_GetBodySkeleton",
-           "vrapi_GetCurrentInputState2", "vrapi_GetFrameMetric", "vrapi_GetMeshForHand",
-           "vrapi_GetPredictedTracking3", "vrapi_GetSkeletonForHand", "vrapi_GetSystemPropertyInt64Array",
-           "vrapi_HandGetMesh", "vrapi_HandGetPose", "vrapi_HandGetSkeleton", "vrapi_SendTrexTestCommand",
-           "vrapi_SetAADTLutData", "vrapi_SetAndroidSurfaceParameters", "vrapi_SetHapticVibrationBufferChannel",
+           "vrapi_GetCurrentInputState2", "vrapi_GetFrameMetric", "vrapi_GetPredictedTracking3",
+           "vrapi_GetSystemPropertyInt64Array", "vrapi_SendTrexTestCommand", "vrapi_SetAADTLutData",
+           "vrapi_SetAndroidSurfaceParameters", "vrapi_SetHapticVibrationBufferChannel",
            "vrapi_ShowKeyboardOverlay", "vrapi_StartTrackingObjectType",
            "vrapi_StartTrackingObjectType_V1", "vrapi_StopTrackingObjectType", "vrapi_StopTrackingObjectType_V1",
            "vrapi_SubmitFrame2_temp", "vrapi_UpdateFoveation", "vrapi_UpdateHmdInfo",
@@ -226,13 +269,22 @@ void register_vrapi() {
            "vrapi_EnumerateInputDevices", "vrapi_GetInputDeviceCapabilities", "vrapi_GetCurrentInputState",
            "vrapi_GetInputTrackingState", "vrapi_SetRemoteEmulation", "vrapi_SetHapticVibrationSimple",
            "vrapi_SetHapticVibrationBuffer", "vrapi_GetHandPose", "vrapi_GetHandSkeleton", "vrapi_GetHandMesh",
-           "vrapi_GetHmdColorDesc", "vrapi_SetClientColorDesc", "vrapi_GetInstanceExtensionsVulkan",
-           "vrapi_GetDeviceExtensionsVulkan"})
+           "vrapi_HandGetPose", "vrapi_HandGetSkeleton", "vrapi_HandGetMesh", "vrapi_GetSkeletonForHand", "vrapi_GetMeshForHand",
+           "vrapi_CreateAndroidSurfaceSwapChain", "vrapi_CreateAndroidSurfaceSwapChain2", "vrapi_CreateAndroidSurfaceSwapChain3",
+           "vrapi_GetTextureSwapChainAndroidSurface", "vrapi_GetHmdColorDesc", "vrapi_SetClientColorDesc",
+           "vrapi_GetInstanceExtensionsVulkan", "vrapi_GetDeviceExtensionsVulkan"})
     lib->add_function(name, hle::make_thunk("libvrapi.so", name, hle::a32::diagnostic));  // the adapter by this name serves it
   for (auto [name, plain] : {std::pair{"_Z17vrapi_GetHandMeshP9ovrMobile14ovrHandedness_P18ovrHandMeshHeader_", "vrapi_GetHandMesh"},
                              std::pair{"_Z17vrapi_GetHandPoseP9ovrMobilejdP18ovrHandPoseHeader_", "vrapi_GetHandPose"},
                              std::pair{"_Z21vrapi_GetHandSkeletonP9ovrMobile14ovrHandedness_P22ovrHandSkeletonHeader_",
-                                       "vrapi_GetHandSkeleton"}})
+                                       "vrapi_GetHandSkeleton"},
+                             std::pair{"_Z17vrapi_HandGetPoseP9ovrMobilejdP18ovrHandPoseHeader_", "vrapi_HandGetPose"},
+                             std::pair{"_Z21vrapi_HandGetSkeletonP9ovrMobilejP22ovrHandSkeletonHeader_", "vrapi_HandGetSkeleton"},
+                             std::pair{"_Z17vrapi_HandGetMeshP9ovrMobilejP18ovrHandMeshHeader_", "vrapi_HandGetMesh"},
+                             std::pair{"_Z24vrapi_GetSkeletonForHandP9ovrMobile14ovrHandedness_P22ovrHandSkeletonHeader_",
+                                       "vrapi_GetSkeletonForHand"},
+                             std::pair{"_Z20vrapi_GetMeshForHandP9ovrMobile14ovrHandedness_P18ovrHandMeshHeader_",
+                                       "vrapi_GetMeshForHand"}})
     lib->add_function(name, lib->find_symbol(plain));
   Linker::get().register_hle_library(std::move(lib));
 }

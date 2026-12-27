@@ -79,5 +79,13 @@ std::int32_t vrapi_GetInstanceExtensionsVulkan(char *, std::uint32_t *);
 std::int32_t vrapi_GetDeviceExtensionsVulkan(char *, std::uint32_t *);
 ColorDesc vrapi_GetHmdColorDesc(Mobile *);
 std::int32_t vrapi_SetClientColorDesc(Mobile *, const ColorDesc *);
+#ifdef __ANDROID__
+// A device's own libvrapi.so makes surfaces for videos and Android's pages.
+TextureSwapChain *vrapi_CreateAndroidSurfaceSwapChain(std::int32_t, std::int32_t);
+TextureSwapChain *vrapi_CreateAndroidSurfaceSwapChain2(std::int32_t, std::int32_t, bool);
+TextureSwapChain *vrapi_CreateAndroidSurfaceSwapChain3(std::int32_t, std::int32_t, std::uint64_t);
+// The chain's surface as a 32-bit JNI global reference, one for as long as the chain is there.
+std::uint32_t android_surface(TextureSwapChain *);
+#endif
 } // namespace guest
 } // namespace venture::hle::vrapi
