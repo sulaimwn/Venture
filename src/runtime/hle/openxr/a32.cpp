@@ -8,6 +8,7 @@
 #include "core/a32_abi.h"
 #include "core/process.h"
 #include "hle/openxr/openxr.h"
+#include "platform/memory.h"
 #include <bit>
 #include <cstddef>
 #include <cstring>
@@ -129,6 +130,10 @@ class Call32 {
     std::memset(p, 0, bytes ? bytes : 1);
     return p;
   }
+  static bool readable(GuestAddr a) {
+    std::uint32_t header[2];
+    return a >= 0x10000 && a <= UINT32_MAX - sizeof(header) && platform::read_memory(a, header, sizeof(header));
+  }
   static std::uint16_t index_of(const Struct32 &s) { return static_cast<std::uint16_t>(&s - kStructs); }
   // A typed structure is converted as the type its guest header names, so base
   // headers (layers, swapchain images, events) take their concrete layout.
@@ -152,6 +157,9 @@ class Call32 {
     for (unsigned hops = 0; a; ++hops) {
       if (hops > 64 || ++depth_ > 256) throw a32::AbiError{0};
       std::uint32_t header[2];
+      // Meta's plug-in for Unity (1.55) leaves the pointer of a record it wants filled as it found it.
+      // A headset's runtime does not follow it; here the chain ends where nothing can be read.
+      if (!is_const && !readable(a)) return nullptr;
       a32::read_bytes(a, header, sizeof(header));
       if (auto *s = by_type(header[0])) {
         auto *host = allocate(s->host_size, s->host_align);

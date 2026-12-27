@@ -380,6 +380,17 @@ void headset() {
   }
 }
 
+// Meta's plug-in for Unity asks this with a record that it never cleared: its pointer to further ones leads nowhere.
+void uncleared() {
+  auto* const library = dlopen("libopenxr_loader.so", RTLD_NOW);
+  const auto ask = library ? reinterpret_cast<int32_t (*)(uint64_t, uint64_t, int32_t, void*)>(dlsym(library, "xrGetViewConfigurationProperties")) : nullptr;
+  CHECK(ask);
+  if (ask) for (const uint32_t next : {0u, 0xcccccccc, 0x40u, 0xfffffffcu}) {
+    uint32_t out[5]{0x12345678, next, 0, 0, 0xfeedface};
+    CHECK(!ask(1, 0x500000001, 2, out) && out[1] == next && out[2] == 2 && out[3] == 1 && out[4] == 0xfeedface);
+  }
+}
+
 // When a frame was drawn and shown: phones announce it, and Unity 2020 asks. The answers are tests/device.cpp's.
 void frame_times() {
   auto* const library = dlopen("libEGL.so", RTLD_NOW);
@@ -522,6 +533,6 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("a file of its own functions"), own_file();
   SAY("media"), media(home);
   if (activity->env) SAY("references"), references(activity->env);
-  else SAY("headset"), headset(), SAY("frame times"), frame_times();  // start.cpp's
+  else SAY("headset"), headset(), SAY("uncleared"), uncleared(), SAY("frame times"), frame_times();  // start.cpp's
   SAY("%d checks held, %d did not", g_right, g_wrong);
 }

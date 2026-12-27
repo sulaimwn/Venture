@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A device for the start tests, which run without Android: what the test game
-// (guest.cpp) uses of libmediandk.so, of libEGL.so and of the app's libvrapi.so.
+// (guest.cpp) uses of libmediandk.so, of libEGL.so and of the app's libvrapi.so and libopenxr_loader.so.
 // The linker sends the translator's dlopen and dlsym here. Buffers and texts lie above
 // 4 GiB, as on a phone, and a game's own file is read from another thread, as
 // Android does.
@@ -26,6 +26,8 @@
 #include <utility>
 #include <variant>
 #include <vector>
+
+#include <openxr/openxr.h>
 
 #include "hle/vrapi/vrapi.h"
 
@@ -265,6 +267,20 @@ const std::map<std::string_view, void*>& headset() {
   return all;
 }
 
+// --- libopenxr_loader.so ------------------------------------------------------------------
+XrResult XRAPI_CALL view_kind(XrInstance, XrSystemId system, XrViewConfigurationType kind, XrViewConfigurationProperties* out) {
+  if (system != 0x500000001 || out->next) return XR_ERROR_VALIDATION_FAILURE;
+  return out->viewConfigurationType = kind, out->fovMutable = XR_TRUE, XR_SUCCESS;
+}
+XrResult XRAPI_CALL look_up(XrInstance, const char* name, PFN_xrVoidFunction* out) {
+  *out = std::string_view(name) == "xrGetViewConfigurationProperties" ? reinterpret_cast<PFN_xrVoidFunction>(view_kind) : nullptr;
+  return *out ? XR_SUCCESS : XR_ERROR_FUNCTION_UNSUPPORTED;
+}
+const std::map<std::string_view, void*>& loader() {
+  static const std::map<std::string_view, void*> all{{"xrGetInstanceProcAddr", reinterpret_cast<void*>(look_up)}};
+  return all;
+}
+
 // --- libEGL.so ----------------------------------------------------------------------------
 bool ours(EGLDisplay d, EGLSurface s) { return d == thing<void>(10) && s == thing<void>(11); }
 EGLBoolean next_frame(EGLDisplay d, EGLSurface s, EGLuint64KHR* out) { return *out = 0x500000007, ours(d, s); }
@@ -306,10 +322,11 @@ void* __real_dlsym(void*, const char*);
 void* __wrap_dlopen(const char* name, int flags) {
   if (name && !std::strcmp(name, "libmediandk.so")) return const_cast<std::map<std::string_view, void*>*>(&media());
   if (name && !std::strcmp(name, "libvrapi.so")) return const_cast<std::map<std::string_view, void*>*>(&headset());
+  if (name && !std::strcmp(name, "libopenxr_loader.so")) return const_cast<std::map<std::string_view, void*>*>(&loader());
   return __real_dlopen(name, flags);
 }
 void* __wrap_dlsym(void* library, const char* name) {
-  if (library != &media() && library != &headset()) return __real_dlsym(library, name);
+  if (library != &media() && library != &headset() && library != &loader()) return __real_dlsym(library, name);
   const auto& all = *static_cast<const std::map<std::string_view, void*>*>(library);
   const auto it = all.find(name);
   return it == all.end() ? nullptr : it->second;
