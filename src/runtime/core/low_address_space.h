@@ -22,6 +22,15 @@ std::int64_t unmap(GuestAddr, std::uint64_t);
 std::int64_t protect(GuestAddr, std::uint64_t, std::uint32_t);
 std::int64_t advise(GuestAddr, std::uint64_t, int);
 GuestAddr allocate(std::uint64_t, std::uint32_t, std::string_view, std::uint64_t);
+// The guest heap's first arena, not accessible yet: `size` bytes, or in steps
+// of `least` less, so that a game can still reserve much memory in one piece
+// beside it and its libraries (Unreal's Trace asks for 384 MiB and does not
+// look whether it got them). Without such a gap the largest that fits. Sets
+// `size`; 0 when there is none.
+GuestAddr allocate_heap(std::uint64_t& size, std::uint64_t least, std::uint64_t alignment, std::string_view name);
+// Another arena for a heap that is full: `size` bytes from the smallest free
+// range that has them, else what the largest has, down to `least`.
+GuestAddr extend_heap(std::uint64_t& size, std::uint64_t least, std::uint64_t alignment, std::string_view name);
 void free(GuestAddr);
 bool find(GuestAddr, MemoryRegion*);
 bool accessible(GuestAddr, std::uint64_t, bool);

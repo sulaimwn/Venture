@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <utility>
@@ -117,60 +118,132 @@ namespace {
 constexpr std::uint64_t largest_arena = 1ull << 30, smallest_arena = 256ull << 20, segment_alignment = 64ull << 20;
 std::atomic<std::uint64_t> arena_size{largest_arena};
 struct Arena {
-  std::once_flag once;
   mi_arena_id_t id = 0;
-  std::atomic<GuestAddr> base{0};
+  GuestAddr base = 0;
+  std::uint64_t size = 0;
   // Only live allocation pages are accessible. Mimalloc can decommit empty
   // arena segments without notifying AddressSpace; advertising the whole arena
   // as RW would make a fault callback dereference an uncommitted page.
-  std::array<std::atomic<std::uint32_t>, largest_arena / 4096> live{};
+  std::atomic<std::uint32_t>* live = nullptr;
   // One bit per 16-byte block start, set while that block is allocated. A
   // free takes the bit, so a second free of the same block (on any thread)
-  // never reaches mimalloc. Untouched words stay uncommitted zero pages.
-  std::array<std::atomic<std::uint64_t>, largest_arena / 16 / 64> blocks{};
+  // never reaches mimalloc.
+  std::atomic<std::uint64_t>* blocks = nullptr;
 };
-Arena heap_arena;
-Arena& arena() { return heap_arena; }
+// The first arena's, where untouched words stay uncommitted zero pages.
+std::array<std::atomic<std::uint32_t>, largest_arena / 4096> first_live{};
+std::array<std::atomic<std::uint64_t>, largest_arena / 16 / 64> first_blocks{};
+// Entries below the count are complete and never change.
+std::array<Arena, kMaxArenas> arenas;
+std::atomic<std::size_t> arena_count{0};
+std::mutex arenas_mutex;
+const Arena* arena_of(GuestAddr p) {
+  for (std::size_t i = 0, count = arena_count.load(std::memory_order_acquire); i < count; ++i)
+    if (p >= arenas[i].base && p - arenas[i].base < arenas[i].size) return &arenas[i];
+  return nullptr;
+}
 struct Heap {
-  mi_heap_t* value = nullptr;
-  ~Heap() {
-    if (value && !os_quit::requested()) mi_heap_delete(value);
-  }
+  DetachedThreadHeap in;
+  std::size_t preferred = 0;  // the arena that had room last
 };
 thread_local Heap heap;
-mi_heap_t* current() {
-  auto& a = arena();
-  std::call_once(a.once, [&] {
-    // Real private reservation inside the placeholder arena, initially
-    // uncommitted. Mimalloc owns commit/decommit of its 4 KiB pages.
-    std::uint64_t size = arena_size;
-    auto p = low32::allocate(size, kProtNone, "[A32 mimalloc arena]", segment_alignment);
-    while (!p && size / 2 >= smallest_arena)
-      p = low32::allocate(size /= 2, kProtNone, "[A32 mimalloc arena]", segment_alignment);
-    if (!p) throw std::bad_alloc();
-    arena_size = size;
-    if (!mi_manage_os_memory_ex(g2h(p), size, false, false, true, -1, true, &a.id)) {
-      low32::free(p);
-      throw std::bad_alloc();
+// Large blocks that found no room in an arena, by address. mimalloc finds room
+// for more than two of its segments only where the last of 64 in a row are free
+// (bitmap.c:mi_bitmap_try_find_claim_field_across), never in an arena that is
+// not a multiple of that, 256 MiB.
+constexpr std::uint64_t own_mapping = 1ull << 20;
+std::mutex mapped_mutex;
+std::map<GuestAddr, std::uint64_t> mapped;
+std::atomic<std::size_t> mapped_count{0};
+void* map_block(std::uint64_t n, std::uint64_t alignment) {
+  n = align_up(n, 4096);
+  const auto p = low32::allocate(n, kProtRead | kProtWrite, "[A32 heap block]", alignment);
+  if (!p) return nullptr;
+  std::lock_guard lock(mapped_mutex);
+  mapped.emplace(p, n);
+  mapped_count.store(mapped.size(), std::memory_order_release);
+  return g2h(p);
+}
+// The size of the block that holds p; 0: none does. With `take` p has to be its start, and it is no longer one.
+std::uint64_t mapped_block(GuestAddr p, bool take = false) {
+  if (!mapped_count.load(std::memory_order_acquire)) return 0;
+  std::lock_guard lock(mapped_mutex);
+  auto it = mapped.upper_bound(p);
+  if (it == mapped.begin()) return 0;
+  const auto [start, size] = *--it;
+  if (take ? p != start : p - start >= size) return 0;
+  if (take) {
+    mapped.erase(it);
+    mapped_count.store(mapped.size(), std::memory_order_release);
+  }
+  return size;
+}
+// Another arena, unless the count is no longer the caller's: for the first
+// allocation, or for small ones that no arena has room for.
+bool add_arena(std::size_t seen) {
+  constexpr auto name = "[A32 mimalloc arena]";
+  std::lock_guard lock(arenas_mutex);
+  if (arena_count.load(std::memory_order_relaxed) != seen) return true;
+  if (seen == arenas.size()) return false;
+  // Real private reservation inside the placeholder arena, initially
+  // uncommitted. Mimalloc owns commit/decommit of its 4 KiB pages.
+  auto& a = arenas[seen];
+  std::uint64_t size = arena_size;
+  GuestAddr p;
+  if (!seen) p = low32::allocate_heap(size, std::min(size, smallest_arena), segment_alignment, name);
+  else {
+    constexpr std::uint64_t segment = 4ull << 20;  // mimalloc's (hle/CMakeLists.txt)
+    size = 128ull << 20;
+    p = low32::extend_heap(size, 2 * segment, segment, name);
+  }
+  if (!p) return false;
+  if (!mi_manage_os_memory_ex(g2h(p), size, false, false, true, -1, true, &a.id)) {
+    low32::free(p);
+    return false;
+  }
+  a.base = p, a.size = size;
+  a.live = seen ? new std::atomic<std::uint32_t>[size / 4096]{} : first_live.data();
+  a.blocks = seen ? new std::atomic<std::uint64_t>[size / 16 / 64]{} : first_blocks.data();
+  low32::publish_heap(p);
+  arena_count.store(seen + 1, std::memory_order_release);
+  log::info("memory", "A32 mimalloc exclusive arena [{:#x}, {:#x}), id {}", p, p + size, a.id);
+  return true;
+}
+void* allocate_in(std::size_t index, std::uint64_t n, std::uint64_t alignment, bool zero) {
+  if (n >= arenas[index].size) return nullptr;
+  auto& h = heap.in.heaps[index];
+  if (!h) h = mi_heap_new_in_arena(arenas[index].id);
+  if (!h) return nullptr;
+  // mimalloc v2.2.4 arena.c:_mi_arena_alloc_aligned explicitly returns ENOMEM
+  // for a requested arena id before its OS fallback. No global options needed.
+  return zero ? mi_heap_zalloc_aligned(h, n, alignment) : mi_heap_malloc_aligned(h, n, alignment);
+}
+void* allocate_anywhere(std::uint64_t n, std::uint64_t alignment, bool zero) {
+  for (;;) {
+    const auto count = arena_count.load(std::memory_order_acquire);
+    // A full arena is slow to say so: begin where there was room.
+    for (std::size_t i = 0; i < count; ++i) {
+      const auto index = (heap.preferred + i) % count;
+      if (auto* p = allocate_in(index, n, alignment, zero)) {
+        heap.preferred = index;
+        return p;
+      }
     }
-    a.base.store(p, std::memory_order_release);
-    low32::publish_heap(p);
-    log::info("memory", "A32 mimalloc exclusive arena [{:#x}, {:#x}), id {}", p, p + size, a.id);
-  });
-  if (!heap.value) heap.value = mi_heap_new_in_arena(a.id);
-  return heap.value;
+    if (count && n >= own_mapping) return map_block(n, alignment);
+    if (!add_arena(count)) return nullptr;
+    heap.preferred = count;
+  }
 }
 void pages(const void* p, std::uint64_t n, bool add) {
   if (!p || !n) return;
-  auto& a = arena();
-  auto base = a.base.load(std::memory_order_acquire);
-  auto begin = (h2g(p) - base) / 4096, end = (h2g(p) + n - 1 - base) / 4096;
-  if (h2g(p) < base || end >= arena_size / 4096) throw std::runtime_error("mimalloc escaped exclusive A32 arena");
+  const auto* a = arena_of(h2g(p));
+  if (!a || h2g(p) + n - a->base > a->size) throw std::runtime_error("mimalloc escaped exclusive A32 arena");
+  auto begin = (h2g(p) - a->base) / 4096, end = (h2g(p) + n - 1 - a->base) / 4096;
   for (auto i = begin; i <= end; ++i) {
     if (add)
-      a.live[i].fetch_add(1, std::memory_order_release);
+      a->live[i].fetch_add(1, std::memory_order_release);
     else
-      a.live[i].fetch_sub(1, std::memory_order_release);
+      a->live[i].fetch_sub(1, std::memory_order_release);
   }
 }
 // VENTURE_HEAP_CHECK=1: every A32 block's owner and caller, so a free of a
@@ -233,9 +306,9 @@ bool note_freed(const void* p) {
   return true;
 }
 std::pair<std::atomic<std::uint64_t>&, std::uint64_t> block_bit(const void* p) {
-  auto& a = arena();
-  const auto offset = (h2g(p) - a.base.load(std::memory_order_acquire)) / 16;
-  return {a.blocks[offset / 64], std::uint64_t(1) << (offset % 64)};
+  const auto* a = arena_of(h2g(p));
+  const auto offset = (h2g(p) - a->base) / 16;
+  return {a->blocks[offset / 64], std::uint64_t(1) << (offset % 64)};
 }
 void mark_allocated(const void* p) {
   auto [word, bit] = block_bit(p);
@@ -258,26 +331,16 @@ bool take_allocated(const void* p) {
 }
 }  // namespace
 void* allocate(std::uint64_t n, std::uint64_t alignment, bool zero) {
-  if (n >= arena_size || !alignment || (alignment & (alignment - 1)) || alignment > segment_alignment)
+  if (n >= 1ull << 32 || !alignment || (alignment & (alignment - 1)) || alignment > segment_alignment)
     return nullptr;
-  mi_heap_t* h;
-  try {
-    h = current();
-  } catch (const std::bad_alloc&) {
-    return nullptr;
-  }
-  if (!h) return nullptr;
-  // mimalloc v2.2.4 arena.c:_mi_arena_alloc_aligned explicitly returns ENOMEM
-  // for a requested arena id before its OS fallback. No global options needed.
-  auto* p = zero ? mi_heap_zalloc_aligned(h, n, alignment) : mi_heap_malloc_aligned(h, n, alignment);
-  if (!p)
-    p = retry_refused(n, "guest malloc (A32 arena)", [&] {
-      return zero ? mi_heap_zalloc_aligned(h, n, alignment) : mi_heap_malloc_aligned(h, n, alignment);
-    });
+  auto* p = allocate_anywhere(n, alignment, zero);
+  if (!p) p = retry_refused(n, "guest malloc (A32 arena)", [&] { return allocate_anywhere(n, alignment, zero); });
   if (p) {
     h2g32(p);
-    pages(p, mi_usable_size(p), true);
-    mark_allocated(p);
+    if (arena_of(h2g(p))) {
+      pages(p, mi_usable_size(p), true);
+      mark_allocated(p);
+    }
     if (check().enabled) note_allocated(p);
   }
   return p;
@@ -286,6 +349,10 @@ void deallocate(void* p) {
   if (!p) return;
   if (!contains(h2g(p))) throw std::invalid_argument("free of non-A32-heap address");
   if (check().enabled && !note_freed(p)) return;
+  if (!arena_of(h2g(p))) {
+    if (mapped_block(h2g(p), true)) low32::free(h2g(p));
+    return;
+  }
   if (!take_allocated(p)) return;
   pages(p, mi_usable_size(p), false);
   mi_free(p);
@@ -293,7 +360,7 @@ void deallocate(void* p) {
 std::uint64_t usable_size(const void* p) {
   if (!p) return 0;
   if (!contains(h2g(p))) throw std::invalid_argument("non-A32-heap address");
-  return mi_usable_size(p);
+  return arena_of(h2g(p)) ? mi_usable_size(p) : mapped_block(h2g(p));
 }
 void* reallocate(void* p, std::uint64_t n) {
   if (!p) return allocate(n);
@@ -310,23 +377,25 @@ void* reallocate(void* p, std::uint64_t n) {
   }
   return out;
 }
-void ThreadHeapDeleter::operator()(mi_heap_s* value) const noexcept {
-  if (!os_quit::requested()) mi_heap_delete(value);
+DetachedThreadHeap::~DetachedThreadHeap() {
+  if (os_quit::requested()) return;
+  for (auto* value : heaps)
+    if (value) mi_heap_delete(value);
 }
-DetachedThreadHeap detach_thread() { return DetachedThreadHeap(std::exchange(heap.value, nullptr)); }
+DetachedThreadHeap detach_thread() { return std::move(heap.in); }
 void release_thread() { auto retired = detach_thread(); }
 void prepare_thread() {
-  if (!current()) throw std::bad_alloc();
+  if (!arena_count.load(std::memory_order_acquire) && !add_arena(0)) throw std::bad_alloc();
+  auto& first = heap.in.heaps[0];
+  if (!first) first = mi_heap_new_in_arena(arenas[0].id);
+  if (!first) throw std::bad_alloc();
 }
 void set_arena_size(std::uint64_t bytes) {
   if (bytes < segment_alignment || bytes > largest_arena || (bytes & (bytes - 1)))
     throw std::invalid_argument("A32 heap arena size");
   arena_size = bytes;
 }
-bool contains(GuestAddr p) {
-  auto base = arena().base.load(std::memory_order_acquire);
-  return base && p >= base && p - base < arena_size;
-}
+bool contains(GuestAddr p) { return arena_of(p) || mapped_block(p); }
 bool owns(const void* p) {
   const auto address = h2g(p);
   if (selected32.load(std::memory_order_relaxed)) return contains(address);
@@ -335,16 +404,14 @@ bool owns(const void* p) {
   return mi_is_in_heap_region(p);
 }
 bool accessible(GuestAddr p, std::uint64_t n) {
-  auto& a = arena();
-  auto base = a.base.load(std::memory_order_acquire);
   if (!n || p + n < p) return false;
-  if (!base || p >= base + arena_size || p + n <= base) return true;
-  auto stop = std::min(p + n, base + arena_size);
-  p = std::max(p, base);
-  n = stop - p;
-  auto begin = (p - base) / 4096, end = (p + n - 1 - base) / 4096;
-  for (auto i = begin; i <= end; ++i)
-    if (!a.live[i].load(std::memory_order_acquire)) return false;
+  for (std::size_t i = 0, count = arena_count.load(std::memory_order_acquire); i < count; ++i) {
+    const auto& a = arenas[i];
+    if (p >= a.base + a.size || p + n <= a.base) continue;
+    const auto first = std::max(p, a.base) - a.base, last = std::min(p + n, a.base + a.size) - 1 - a.base;
+    for (auto page = first / 4096; page <= last / 4096; ++page)
+      if (!a.live[page].load(std::memory_order_acquire)) return false;
+  }
   return true;
 }
 }  // namespace venture::guest_heap

@@ -1,5 +1,6 @@
 #pragma once
 #include "core/guest.h"
+#include <array>
 #include <memory>
 #include <utility>
 
@@ -27,19 +28,28 @@ void select32();
 void select64();
 // The A64 arena [first, second), or {0, 0} before select64 or when it fell back.
 std::pair<GuestAddr, GuestAddr> arena64();
-// The A32 arena's size, 1 GiB unless set before the first allocation; a power
-// of two of at least 64 MiB. When no free range holds it, half is tried, down
-// to 256 MiB.
+// The size of the A32 heap's first arena, 1 GiB unless set before the first
+// allocation; a power of two of at least 64 MiB. It becomes smaller, down to
+// 256 MiB, where no large free range would be left (low32::allocate_heap).
 void set_arena_size(std::uint64_t bytes);
-// Exclusive mimalloc arena; allocations fail with nullptr on exhaustion and
-// never fall back to host memory. Allocation is thread-local, free is cross-thread.
+// Exclusive mimalloc arenas: when the first is full, large blocks get mappings of
+// their own and small ones further arenas, from the low memory that is free then.
+// Allocations fail with nullptr on exhaustion and never fall back to host memory.
+// Allocation is thread-local, free is cross-thread.
 void* allocate(std::uint64_t bytes, std::uint64_t alignment = 16, bool zero = false);
 void deallocate(void*);
 void* reallocate(void*, std::uint64_t bytes);
 std::uint64_t usable_size(const void*);
-struct ThreadHeapDeleter { void operator()(mi_heap_s*) const noexcept; };
-using DetachedThreadHeap = std::unique_ptr<mi_heap_s, ThreadHeapDeleter>;
-// Transfer the current thread's heap without running allocator cleanup. Destroy
+inline constexpr std::size_t kMaxArenas = 16;
+// A thread's heaps, one in each arena it has used.
+struct DetachedThreadHeap {
+  std::array<mi_heap_s*, kMaxArenas> heaps{};
+  DetachedThreadHeap() = default;
+  DetachedThreadHeap(DetachedThreadHeap&& other) noexcept : heaps(std::exchange(other.heaps, {})) {}
+  DetachedThreadHeap& operator=(DetachedThreadHeap&& other) noexcept { std::swap(heaps, other.heaps); return *this; }
+  ~DetachedThreadHeap();
+};
+// Transfer the current thread's heaps without running allocator cleanup. Destroy
 // the returned owner on this host thread, outside runtime locks; live allocations
 // are retained.
 DetachedThreadHeap detach_thread();
@@ -48,7 +58,7 @@ void prepare_thread();  // before an adopted GuestThread's thread_local owner
 bool contains(GuestAddr);
 // True when `p` lies in memory the selected allocator manages, so its free,
 // realloc and usable-size calls can read the block's metadata: the A64 arena
-// (any mimalloc region when that reservation fell back) or the A32 arena.
+// (any mimalloc region when that reservation fell back) or an A32 arena.
 // Anything else (an image, a stack, an mmap, a value that only looks like a
 // pointer) would send mimalloc to read a segment header that is not there.
 bool owns(const void* p);

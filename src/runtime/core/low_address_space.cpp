@@ -507,6 +507,66 @@ GuestAddr allocate(std::uint64_t n, std::uint32_t prot, std::string_view name, s
   s.allocations.emplace(p, align_up(n, 4096));
   return p;
 }
+namespace {
+// The largest free range once [p, p + n) is taken and libraries, which go to
+// the lowest addresses, have come.
+std::uint64_t largest_beside(const State& s, GuestAddr p, std::uint64_t n) {
+  std::uint64_t libraries = 256ull << 20, largest = 0;
+  const auto visit = [&](GuestAddr begin, GuestAddr end) {
+    if (begin >= end) return;
+    const auto taken = std::min(libraries, end - begin);
+    libraries -= taken;
+    largest = std::max(largest, end - begin - taken);
+  };
+  for (auto [begin, end] : s.gaps) {
+    end = std::min(end, mmap_base);
+    if (p < begin || p >= end) {
+      visit(begin, end);
+      continue;
+    }
+    visit(begin, p);
+    visit(p + n, end);
+  }
+  return largest;
+}
+GuestAddr take_heap(State& s, GuestAddr p, std::uint64_t n, std::string_view name) {
+  if (map_locked(s, p, n, kProtNone, kMapPrivate | kMapAnonymous | kMapFixedNoReplace, nullptr, 0, name, kGuestPageSize) < 0) return 0;
+  s.allocations.emplace(p, n);
+  return p;
+}
+}  // namespace
+GuestAddr allocate_heap(std::uint64_t& size, std::uint64_t least, std::uint64_t alignment, std::string_view name) {
+  constexpr std::uint64_t room = 416ull << 20;
+  auto& s = state();
+  profile::TimedLock lock(s.mutex);
+  for (const bool roomy : {true, false})
+    for (auto n = size; n >= least; n -= least)
+      if (const auto p = choose(s, n, alignment); p && (!roomy || largest_beside(s, p, n) >= room))
+        if (take_heap(s, p, n, name)) {
+          size = n;
+          return p;
+        }
+  return 0;
+}
+GuestAddr extend_heap(std::uint64_t& size, std::uint64_t least, std::uint64_t alignment, std::string_view name) {
+  auto& s = state();
+  profile::TimedLock lock(s.mutex);
+  GuestAddr best = 0;
+  std::uint64_t best_size = 0;
+  for (const auto& [start, stop] : s.gaps) {
+    auto end = std::min(stop, mmap_base);
+    if (const auto next = s.regions.lower_bound(start); next != s.regions.end()) end = std::min(end, next->second.gap_start());
+    const auto begin = align_up(start, alignment);
+    end = align_down(end, alignment);
+    if (begin >= end) continue;
+    const auto n = end - begin;
+    if (best_size < size ? n > best_size : n >= size && n < best_size) best = begin, best_size = n;
+  }
+  const auto n = std::min(best_size, size);
+  if (n < least || !take_heap(s, best, n, name)) return 0;
+  size = n;
+  return best;
+}
 void free(GuestAddr p) {
   auto& s = state();
   profile::TimedLock lock(s.mutex);

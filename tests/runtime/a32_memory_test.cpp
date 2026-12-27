@@ -503,13 +503,14 @@ TEST_CASE("A32 exclusive heaps allocate, align, realloc and free across threads"
     });
   for (auto& worker : workers) worker.join();
   std::vector<void*> full;
-  for (int i = 0; i < 40; ++i) {
+  for (int i = 0; i < 128; ++i) {
     auto* p = guest_heap::allocate(32ull << 20);
     if (!p) break;
     CHECK(h2g32(p) != 0);
     full.push_back(p);
   }
-  CHECK(full.size() < 40);  // arena exhaustion, not a synthetic size rejection
+  CHECK(full.size() < 128);  // exhaustion, not a synthetic size rejection
+  CHECK(full.size() > 32);   // and not that of the first arena, 1 GiB
   for (auto* p : full) guest_heap::deallocate(p);
   auto* recovered = guest_heap::allocate(4096);
   REQUIRE(recovered);
