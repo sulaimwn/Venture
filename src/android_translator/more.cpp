@@ -97,6 +97,8 @@ int receive_from(CallContext& c, int socket, Address out, std::uint32_t size, st
   return int(ask(c, "recvfrom", {std::uint32_t(socket), out.at, size, std::uint32_t(flags), from.at, from_size.at}));
 }
 
+// Of the newer kind of addresses there is none to tell: whoever wants those asks getaddrinfo.
+Address host_of_kind(CallContext& c, Address name, int kind) { return kind == AF_INET ? Address{ask(c, "gethostbyname", {name.at})} : Address{}; }
 struct Interface { std::uint32_t next, name, flags, address, mask, broadcast, data; };
 std::size_t size_of(const sockaddr* address) {
   if (!address) return 0;
@@ -406,6 +408,7 @@ int unpack(Bytef* out, std::uint32_t* out_size, const Bytef* in, std::uint32_t* 
 constexpr Function kLibc[]{
     PLAIN("__FD_SET_chk", set_file), PLAIN("__FD_CLR_chk", clear_file), PLAIN("__FD_ISSET_chk", has_file), PLAIN("__cmsg_nxthdr", next_control),
     PLAIN("__recvfrom_chk", receive_from), PLAIN("getifaddrs", list_interfaces), PLAIN("freeifaddrs", free_interfaces),
+    PLAIN("gethostbyname2", host_of_kind),
     PLAIN("nftw", walk_tree), PLAIN("nftw64", walk_tree), PLAIN("scandir", scan_folder), PLAIN("scandir64", scan_folder), PLAIN("dirname", folder_of),
     PLAIN("chown", change_owner), PLAIN("lchown", change_owner), PLAIN("fchown", change_owner), PLAIN("fchownat", change_owner_in),
     PLAIN("bzero", clear), PLAIN("explicit_bzero", clear), PLAIN("bcopy", copy_to_second), PLAIN("valloc", whole_pages), PLAIN("pvalloc", whole_pages),

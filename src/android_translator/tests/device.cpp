@@ -279,6 +279,19 @@ extern "C" {
 EGLDisplay eglGetDisplay(EGLNativeDisplayType) { return thing<void>(10); }
 EGLSurface eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint*) { return thing<void>(11); }
 EGLint eglGetError() { return EGL_SUCCESS; }
+// None without depth, as with ANGLE on Android 14's emulator; the third has the least.
+EGLBoolean eglGetConfigs(EGLDisplay, EGLConfig* out, EGLint room, EGLint* count) {
+  *count = out ? std::min(room, 4) : 4;
+  for (EGLint i = 0; out && i < *count; ++i) out[i] = thing<void>(20 + i);
+  return EGL_TRUE;
+}
+EGLBoolean eglGetConfigAttrib(EGLDisplay, EGLConfig config, EGLint name, EGLint* out) {
+  const auto which = static_cast<int>(static_cast<std::byte*>(config) - static_cast<std::byte*>(thing<void>(20)));
+  constexpr EGLint depth[]{24, 24, 16, 16}, stencil[]{8, 0, 0, 8}, samples[]{0, 4, 0, 0};
+  *out = name == EGL_DEPTH_SIZE ? depth[which] : name == EGL_STENCIL_SIZE ? stencil[which] : name == EGL_SAMPLES ? samples[which] :
+         name == EGL_RENDERABLE_TYPE ? EGL_OPENGL_ES2_BIT | EGL_OPENGL_ES3_BIT_KHR : name == EGL_SURFACE_TYPE ? EGL_WINDOW_BIT | EGL_PBUFFER_BIT : 8;
+  return EGL_TRUE;
+}
 const char* eglQueryString(EGLDisplay, EGLint name) {
   return name == EGL_EXTENSIONS ? "EGL_KHR_image EGL_ANDROID_get_frame_timestamps EGL_ANDROID_native_fence_sync EGL_KHR_stream_attrib" : "1.5";
 }

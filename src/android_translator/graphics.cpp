@@ -74,6 +74,44 @@ EGLint get_error() {
   const auto host = eglGetError(), own = std::exchange(egl_error, EGL_SUCCESS);
   return own != EGL_SUCCESS ? own : host;
 }
+// Meta's sample code, which most native games began with, walks the whole list of configurations for one without
+// depth and gives up where there is none, as with some drivers. The one with the least of it then says it has none.
+std::atomic<bool> walks_configs{false};
+EGLConfig plain_config(EGLDisplay display) {
+  const auto value = [&](EGLConfig config, EGLint name) {
+    EGLint out = 0;
+    eglGetConfigAttrib(display, config, name, &out);
+    return out;
+  };
+  EGLint count = 0;
+  if (!eglGetConfigs(display, nullptr, 0, &count) || count <= 0) return nullptr;
+  std::vector<EGLConfig> all(static_cast<std::size_t>(count));
+  if (!eglGetConfigs(display, all.data(), count, &count)) return nullptr;
+  all.resize(static_cast<std::size_t>(count));
+  constexpr EGLint surfaces = EGL_WINDOW_BIT | EGL_PBUFFER_BIT;
+  EGLConfig best = nullptr;
+  EGLint extra = 0;
+  for (auto* const config : all) {
+    if (value(config, EGL_RED_SIZE) != 8 || value(config, EGL_GREEN_SIZE) != 8 || value(config, EGL_BLUE_SIZE) != 8 ||
+        value(config, EGL_ALPHA_SIZE) != 8 || value(config, EGL_SAMPLES) || !(value(config, EGL_RENDERABLE_TYPE) & EGL_OPENGL_ES3_BIT_KHR) ||
+        (value(config, EGL_SURFACE_TYPE) & surfaces) != surfaces)
+      continue;
+    const auto bits = value(config, EGL_DEPTH_SIZE) + value(config, EGL_STENCIL_SIZE);
+    if (!bits) return nullptr;  // there is a plain one
+    if (!best || bits < extra) best = config, extra = bits;
+  }
+  if (best) log::info("egl", "No configuration without depth among {}: one with {} bits of it is offered as such", count, extra);
+  return best;
+}
+EGLBoolean config_attribute(EGLDisplay display, EGLConfig config, EGLint name, EGLint* out) {
+  const auto ok = eglGetConfigAttrib(display, config, name, out);
+  if (!ok || !out || !*out || (name != EGL_DEPTH_SIZE && name != EGL_STENCIL_SIZE) || !walks_configs) return ok;
+  static std::once_flag once;
+  static EGLConfig offered = nullptr;
+  std::call_once(once, [&] { offered = plain_config(display); });
+  if (offered && config == offered) *out = 0;
+  return ok;
+}
 EGLBoolean configs(EGLDisplay display, const EGLint* attributes, std::uint32_t* out, EGLint capacity, EGLint* count, bool choose) {
   std::vector<EGLConfig> found(out && capacity > 0 ? static_cast<std::size_t>(capacity) : 0);
   EGLint written = 0;
@@ -92,6 +130,7 @@ EGLBoolean choose_config(EGLDisplay d, const EGLint* attributes, std::uint32_t* 
   return configs(d, attributes, out, capacity, count, true);
 }
 EGLBoolean get_configs(EGLDisplay d, std::uint32_t* out, EGLint capacity, EGLint* count) {
+  if (out) walks_configs = true;
   return configs(d, nullptr, out, capacity, count, false);
 }
 EGLSurface create_window_surface(EGLDisplay d, EGLConfig config, std::uintptr_t window, const EGLint* attributes) {
@@ -541,7 +580,7 @@ void register_graphics() {
   EGL(eglGetError, get_error);
   EGL(eglChooseConfig, choose_config);
   EGL(eglGetConfigs, get_configs);
-  EGL(eglGetConfigAttrib, eglGetConfigAttrib);
+  EGL(eglGetConfigAttrib, config_attribute);
   EGL(eglCreateContext, eglCreateContext);
   EGL(eglDestroyContext, destroy_context);
   EGL(eglCreateWindowSurface, create_window_surface);

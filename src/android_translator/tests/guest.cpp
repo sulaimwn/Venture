@@ -21,6 +21,7 @@
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaDataSource.h>
 #include <media/NdkMediaExtractor.h>
+#include <netdb.h>
 #include <poll.h>
 #include <sched.h>
 #include <stdio.h>
@@ -107,6 +108,9 @@ void sockets() {
       home = !strcmp(i->ifa_name, "lo") && i->ifa_netmask && reinterpret_cast<sockaddr_in*>(i->ifa_netmask)->sin_addr.s_addr == htonl(0xff000000);
   CHECK(home);
   freeifaddrs(all);
+  const auto* here = gethostbyname2("127.0.0.1", AF_INET);
+  CHECK(here && here->h_addrtype == AF_INET && *reinterpret_cast<in_addr_t*>(here->h_addr_list[0]) == htonl(INADDR_LOOPBACK));
+  CHECK(!gethostbyname2("127.0.0.1", AF_INET6));
 }
 
 int g_removed = 0;
@@ -385,6 +389,17 @@ void frame_times() {
   const auto surface = get("eglCreatePbufferSurface", static_cast<EGLSurface (*)(EGLDisplay, void*, void*)>(nullptr))(display, nullptr, nullptr);
   const auto text = get("eglQueryString", static_cast<const char* (*)(EGLDisplay, EGLint)>(nullptr));
   CHECK(!strcmp(text(display, EGL_EXTENSIONS), "EGL_KHR_image EGL_ANDROID_get_frame_timestamps ") && !strcmp(text(display, EGL_VERSION), "1.5"));
+  // As Meta's sample code looks for a configuration: no depth, whatever the driver has.
+  EGLConfig all[8]{}, plain = nullptr;
+  EGLint count = 0, plain_ones = 0;
+  const auto attribute = get("eglGetConfigAttrib", static_cast<EGLBoolean (*)(EGLDisplay, EGLConfig, EGLint, EGLint*)>(nullptr));
+  CHECK(get("eglGetConfigs", static_cast<EGLBoolean (*)(EGLDisplay, EGLConfig*, EGLint, EGLint*)>(nullptr))(display, all, 8, &count) && count == 4);
+  for (EGLint i = 0; i < count; ++i) {
+    EGLint depth = 1, stencil = 1, samples = 1;
+    CHECK(attribute(display, all[i], EGL_DEPTH_SIZE, &depth) && attribute(display, all[i], EGL_STENCIL_SIZE, &stencil) && attribute(display, all[i], EGL_SAMPLES, &samples));
+    if (!depth && !stencil && !samples) plain = all[i], ++plain_ones;
+  }
+  CHECK(plain && plain == all[2] && plain_ones == 1);
   const auto address = get("eglGetProcAddress", static_cast<void* (*)(const char*)>(nullptr));
   const auto supported = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSUPPORTEDANDROIDPROC>(address("eglGetFrameTimestampSupportedANDROID"));
   const auto next = reinterpret_cast<PFNEGLGETNEXTFRAMEIDANDROIDPROC>(address("eglGetNextFrameIdANDROID"));
