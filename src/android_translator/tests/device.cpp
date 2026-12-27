@@ -260,13 +260,15 @@ std::int32_t frame(abi::Mobile*, const abi::Submit* f) {
   return 0;
 }
 std::int32_t status(const abi::Java*, std::int32_t) { return g_seen; }
+abi::Tracking tracked(abi::Mobile*, double) { return {}; }  // as the app answers a game that has left VR
 const std::map<std::string_view, void*>& headset() {
 #define ONE(name, function) {#name, reinterpret_cast<void*>(static_cast<decltype(&vr::guest::name)>(function))}
   static const std::map<std::string_view, void*> all{
       ONE(vrapi_Initialize, initialize), ONE(vrapi_EnterVrMode, enter), ONE(vrapi_CreateTextureSwapChain, chain),
       ONE(vrapi_DestroyTextureSwapChain, no_chain), ONE(vrapi_EnumerateInputDevices, devices), ONE(vrapi_GetInputDeviceCapabilities, capabilities),
       ONE(vrapi_GetCurrentInputState, input_state), ONE(vrapi_GetHandPose, hand_pose), ONE(vrapi_GetHandSkeleton, hand_part),
-      ONE(vrapi_GetHandMesh, hand_part), ONE(vrapi_SubmitFrame, legacy_frame), ONE(vrapi_SubmitFrame2, frame), ONE(vrapi_GetSystemStatusInt, status)};
+      ONE(vrapi_GetHandMesh, hand_part), ONE(vrapi_SubmitFrame, legacy_frame), ONE(vrapi_SubmitFrame2, frame), ONE(vrapi_GetSystemStatusInt, status),
+      ONE(vrapi_GetPredictedTracking2, tracked)};
 #undef ONE
   return all;
 }

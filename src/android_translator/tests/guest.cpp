@@ -371,6 +371,15 @@ void headset() {
   }
   struct { uint32_t flags, interval; uint64_t number; double time; uint64_t fence; uint32_t count, layers; } frame{0, 1, 1, 0, 0, 3, reinterpret_cast<uint32_t>(list)};
   CHECK(!call("vrapi_SubmitFrame2", mobile, &frame) && call("vrapi_GetSystemStatusInt", java, 1) == 31017);
+  // Who has left VR still gets poses that can be calculated with.
+  struct Turned { float x, y, z, w, position[3]; };
+  struct Tracked { uint32_t status, padding; Turned head; float motion[12], padding2; double time, ahead; float eyes[4][4][4]; };
+  static_assert(sizeof(Tracked) == 360);
+  const auto find = [&](const char* name) { return dlsym(library, name); };
+  const auto eyes = reinterpret_cast<Tracked (*)(uint32_t, double)>(find("vrapi_GetPredictedTracking2"))(0, 1);
+  CHECK(eyes.head.w == 1 && !eyes.head.x && !eyes.status && eyes.eyes[0][0][0] == 1 && eyes.eyes[3][3][3] == 1 && !eyes.eyes[1][0][1]);
+  const auto space = reinterpret_cast<Turned (*)(uint32_t, int)>(find("vrapi_LocateTrackingSpace"))(0x7fffff, 1);  // a handle that is no more
+  CHECK(space.w == 1 && !space.x && !space.position[1]);
   // The older frame, alone and behind one and two of the plug-in's records.
   static Old old;
   old.count = 2, old.number = 41;

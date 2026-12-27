@@ -1,8 +1,11 @@
 #include <array>
 #include <atomic>
 #include <cstddef>
+#include <cstring>
 #include <format>
+#include <span>
 #include <string>
+#include <vector>
 #include "common/log.h"
 #include "core/a32_abi.h"
 #include "core/linker.h"
@@ -94,6 +97,33 @@ template <> struct Argument<const abi::Java *> {
     }
   }
 };
+// What a game gets that has left VR and goes on asking for poses: none is
+// tracked, and none is turned. An orientation of zeros has no length to divide
+// by, so games calculate on with what is no number: RTCW's loop that brings an
+// angle into range never ended then, and with it Android's wait for the game.
+std::vector<std::byte> nobody(std::size_t size) {
+  std::vector<std::byte> out(size);
+  const auto put = [&](std::size_t at) {
+    constexpr float one = 1;
+    std::memcpy(out.data() + at, &one, sizeof(one));
+  };
+  constexpr auto w = offsetof(abi::Pose, orientation) + offsetof(abi::Vec4, w);
+  static_assert(offsetof(abi::Tracking, head) == offsetof(abi::TrackingHead, head));
+  if (size == sizeof(abi::Pose)) put(w);
+  if (size == sizeof(abi::TrackingHead) || size == sizeof(abi::Tracking))
+    put(offsetof(abi::Tracking, head) + offsetof(abi::RigidPose, pose) + w);
+  if (size == sizeof(abi::Tracking))
+    for (auto at = offsetof(abi::Tracking, eye); at < size; at += sizeof(abi::Matrix))
+      for (std::size_t i = 0; i < 4; ++i) put(at + i * (sizeof(abi::Vec4) + sizeof(float)));
+  return out;
+}
+template <class R> bool of_nobody(const R &value) {
+  if constexpr (requires { value.head.pose.orientation; }) {
+    const auto &q = value.head.pose.orientation;
+    return !q.x && !q.y && !q.z && !q.w;
+  } else
+    return false;
+}
 template <class R, class... A> void invoke(R (*fn)(A...), CallContext &ctx) {
   constexpr bool aggregate = std::is_class_v<R>;
   a32::ResultWriter32 result(ctx.cpu());
@@ -105,8 +135,10 @@ template <class R, class... A> void invoke(R (*fn)(A...), CallContext &ctx) {
     std::apply(call, args);
   else {
     auto value = std::apply(call, args);
-    if constexpr (aggregate)
-      result.composite(std::as_bytes(std::span(&value, 1)));
+    if constexpr (aggregate) {
+      if (of_nobody(value)) result.composite(nobody(sizeof(value)));
+      else result.composite(std::as_bytes(std::span(&value, 1)));
+    }
     else if constexpr (std::is_pointer_v<R>)
       result.scalar({a32::Kind::U32}, insert(value));
     else if constexpr (std::is_same_v<R, double>)
@@ -142,8 +174,7 @@ template <auto F> void guarded(CallContext &ctx) {
     const auto type = ctx.info().a32->result;
     a32::ResultWriter32 result(ctx.cpu());
     if (type.kind == a32::Kind::Composite) {
-      std::vector<std::byte> empty(type.size);
-      result.composite(empty);
+      result.composite(nobody(type.size));
     } else {
       const bool zero = type.kind == a32::Kind::Handle ||
                         type.kind == a32::Kind::F32 ||
