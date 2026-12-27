@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstring>
+#include <initializer_list>
 #include <map>
 #include <mutex>
 #include <set>
@@ -332,6 +333,35 @@ void multisampled_texture(GLenum target, GLenum attachment, GLenum kind, GLuint 
   if (smooth && !without_samples()) smooth(target, attachment, kind, texture, level, samples);
   else glFramebufferTexture2D(target, attachment, kind, texture, level);
 }
+// Android has an address for each function of OpenGL ES 3.2 whatever the driver can do, so Unity takes the plain names
+// also where an older context has them from an extension alone. Google's driver (ANGLE) refuses those there: a game
+// that copies its picture stayed black, and one that hands a buffer to a compute shader as an image ended in the driver.
+void* earlier_name(const char* name, std::initializer_list<const char*> brought_by) {
+  GLint major = 0, minor = 0;
+  glGetIntegerv(GL_MAJOR_VERSION, &major);
+  glGetIntegerv(GL_MINOR_VERSION, &minor);
+  if (major * 10 + minor >= 32) return nullptr;
+  const auto& here = extensions().names;
+  for (const std::string_view one : brought_by)  // GL_EXT_copy_image: glCopyImageSubDataEXT
+    if (std::ranges::find(here, one) != here.end())
+      if (auto* const out = eglGetProcAddress((name + std::string(one.substr(3, 3))).c_str())) {
+        static std::once_flag once;
+        std::call_once(once, [&] { log::info("gles", "OpenGL ES {}.{}: functions of 3.2 go to its extensions", major, minor); });
+        return reinterpret_cast<void*>(out);
+      }
+  return nullptr;
+}
+template <std::size_t N> struct Text {
+  char text[N];
+  consteval Text(const char (&t)[N]) { std::copy_n(t, N, text); }
+};
+template <auto Plain, Text Name, Text... Extensions> struct Since32;
+template <class R, class... A, R (GL_APIENTRY* Plain)(A...), Text Name, Text... Extensions> struct Since32<Plain, Name, Extensions...> {
+  static R call(A... arguments) {
+    static const auto earlier = reinterpret_cast<R(GL_APIENTRY*)(A...)>(earlier_name(Name.text, {Extensions.text...}));
+    return (earlier ? earlier : Plain)(arguments...);
+  }
+};
 const GLubyte* gl_text(const char* text) { return text ? reinterpret_cast<const GLubyte*>(low_string(text)) : nullptr; }
 const GLubyte* get_string(GLenum name) {
   if (name == GL_EXTENSIONS) return gl_text(extensions().all.c_str());
@@ -670,6 +700,51 @@ void register_graphics() {
   ADAPT(glFramebufferTextureMultisampleMultiviewOVR, smooth_views);
   ADAPT(glRenderbufferStorageMultisampleEXT, multisampled_storage);
   ADAPT(glFramebufferTexture2DMultisampleEXT, multisampled_texture);
+#define SINCE_32(name, ...) ADAPT(name, (Since32<&::name, #name, __VA_ARGS__>::call))
+#define INDEXED "GL_EXT_draw_buffers_indexed", "GL_OES_draw_buffers_indexed"
+#define BASE_VERTEX "GL_EXT_draw_elements_base_vertex", "GL_OES_draw_elements_base_vertex"
+#define BORDER "GL_EXT_texture_border_clamp", "GL_OES_texture_border_clamp"
+#define BUFFER "GL_EXT_texture_buffer", "GL_OES_texture_buffer"
+#define ROBUST "GL_KHR_robustness", "GL_EXT_robustness"
+  SINCE_32(glCopyImageSubData, "GL_EXT_copy_image", "GL_OES_copy_image");
+  SINCE_32(glTexBuffer, BUFFER);
+  SINCE_32(glTexBufferRange, BUFFER);
+  SINCE_32(glDrawElementsBaseVertex, BASE_VERTEX);
+  SINCE_32(glDrawRangeElementsBaseVertex, BASE_VERTEX);
+  SINCE_32(glDrawElementsInstancedBaseVertex, BASE_VERTEX);
+  SINCE_32(glEnablei, INDEXED);
+  SINCE_32(glDisablei, INDEXED);
+  SINCE_32(glIsEnabledi, INDEXED);
+  SINCE_32(glBlendEquationi, INDEXED);
+  SINCE_32(glBlendEquationSeparatei, INDEXED);
+  SINCE_32(glBlendFunci, INDEXED);
+  SINCE_32(glBlendFuncSeparatei, INDEXED);
+  SINCE_32(glColorMaski, INDEXED);
+  SINCE_32(glTexParameterIiv, BORDER);
+  SINCE_32(glTexParameterIuiv, BORDER);
+  SINCE_32(glGetTexParameterIiv, BORDER);
+  SINCE_32(glGetTexParameterIuiv, BORDER);
+  SINCE_32(glSamplerParameterIiv, BORDER);
+  SINCE_32(glSamplerParameterIuiv, BORDER);
+  SINCE_32(glGetSamplerParameterIiv, BORDER);
+  SINCE_32(glGetSamplerParameterIuiv, BORDER);
+  SINCE_32(glFramebufferTexture, "GL_EXT_geometry_shader", "GL_OES_geometry_shader");
+  SINCE_32(glPatchParameteri, "GL_EXT_tessellation_shader", "GL_OES_tessellation_shader");
+  SINCE_32(glPrimitiveBoundingBox, "GL_EXT_primitive_bounding_box", "GL_OES_primitive_bounding_box");
+  SINCE_32(glMinSampleShading, "GL_OES_sample_shading");
+  SINCE_32(glTexStorage3DMultisample, "GL_OES_texture_storage_multisample_2d_array");
+  SINCE_32(glBlendBarrier, "GL_KHR_blend_equation_advanced");
+  SINCE_32(glGetGraphicsResetStatus, ROBUST);
+  SINCE_32(glReadnPixels, ROBUST);
+  SINCE_32(glGetnUniformfv, ROBUST);
+  SINCE_32(glGetnUniformiv, ROBUST);
+  SINCE_32(glGetnUniformuiv, "GL_KHR_robustness");
+#undef ROBUST
+#undef BUFFER
+#undef BORDER
+#undef BASE_VERTEX
+#undef INDEXED
+#undef SINCE_32
 #undef ADAPT
   {
     std::lock_guard lock(registry_mutex);

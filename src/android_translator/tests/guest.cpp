@@ -391,6 +391,27 @@ void uncleared() {
   }
 }
 
+// Unity calls functions of OpenGL ES 3.2 by their plain names, also where the driver has them from extensions alone.
+void extensions_of_old() {
+  auto* const library = dlopen("libGLESv2.so", RTLD_NOW);
+  const auto wrong = library ? reinterpret_cast<uint32_t (*)()>(dlsym(library, "glGetError")) : nullptr;
+  const auto number = library ? reinterpret_cast<void (*)(uint32_t, int32_t*)>(dlsym(library, "glGetIntegerv")) : nullptr;
+  const auto buffer = library ? reinterpret_cast<void (*)(uint32_t, uint32_t, uint32_t)>(dlsym(library, "glTexBuffer")) : nullptr;
+  const auto copy = library ? reinterpret_cast<void (*)(uint32_t, uint32_t, int, int, int, int, uint32_t, uint32_t, int, int, int, int, int, int, int)>(dlsym(library, "glCopyImageSubData")) : nullptr;
+  const auto barrier = library ? reinterpret_cast<void (*)()>(dlsym(library, "glBlendBarrier")) : nullptr;
+  CHECK(wrong && number && buffer && copy && barrier);
+  if (!barrier) return;
+  int32_t is = 0;
+  buffer(0x8c2a, 0x8236, 9);  // GL_TEXTURE_BUFFER, GL_R32UI
+  number(0x8c2a, &is);
+  CHECK(!wrong() && is == 9);
+  copy(4, 0x0de1, 0, 1, 2, 0, 5, 0x0de1, 0, 3, 4, 0, 10, 20, 1);
+  number(0x8c2a, &is);
+  CHECK(!wrong() && is == 4531);
+  barrier();  // no extension here has this one
+  CHECK(wrong() == 0x502);
+}
+
 // When a frame was drawn and shown: phones announce it, and Unity 2020 asks. The answers are tests/device.cpp's.
 void frame_times() {
   auto* const library = dlopen("libEGL.so", RTLD_NOW);
@@ -533,6 +554,6 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("a file of its own functions"), own_file();
   SAY("media"), media(home);
   if (activity->env) SAY("references"), references(activity->env);
-  else SAY("headset"), headset(), SAY("uncleared"), uncleared(), SAY("frame times"), frame_times();  // start.cpp's
+  else SAY("headset"), headset(), SAY("uncleared"), uncleared(), SAY("extensions of old"), extensions_of_old(), SAY("frame times"), frame_times();  // start.cpp's
   SAY("%d checks held, %d did not", g_right, g_wrong);
 }

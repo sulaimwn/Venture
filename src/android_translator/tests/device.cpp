@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A device for the start tests, which run without Android: what the test game
-// (guest.cpp) uses of libmediandk.so, of libEGL.so and of the app's libvrapi.so and libopenxr_loader.so.
+// (guest.cpp) uses of libmediandk.so, of libEGL.so and libGLESv3.so, and of the app's libvrapi.so and libopenxr_loader.so.
 // The linker sends the translator's dlopen and dlsym here. Buffers and texts lie above
 // 4 GiB, as on a phone, and a game's own file is read from another thread, as
 // Android does.
 #define EGL_EGLEXT_PROTOTYPES
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <GLES3/gl32.h>
+#include <GLES2/gl2ext.h>
 #include <dlfcn.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaDataSource.h>
@@ -289,9 +291,24 @@ EGLBoolean timestamps(EGLDisplay d, EGLSurface s, EGLuint64KHR frame, EGLint cou
   for (EGLint i = 0; i < count; ++i) out[i] = EGLnsecsANDROID(frame * 1000) + names[i];
   return ours(d, s);
 }
+
+// --- libGLESv3.so: OpenGL ES 3.1, where two functions of 3.2 are extensions' and refused under their own names ------
+GLenum refused = GL_NO_ERROR;
+GLuint buffer_of_texture = 0;
+void buffer_as_texture(GLenum target, GLenum format, GLuint buffer) { if (target == GL_TEXTURE_BUFFER && format == GL_R32UI) buffer_of_texture = buffer; }
+void copy_image(GLuint from, GLenum, GLint, GLint, GLint, GLint, GLuint to, GLenum, GLint, GLint, GLint, GLint, GLsizei width, GLsizei height, GLsizei depth) {
+  buffer_of_texture = from * 1000 + to * 100 + GLuint(width + height + depth);
+}
 }  // namespace
 
 extern "C" {
+EGLContext eglGetCurrentContext() { return thing<void>(12); }
+GLenum glGetError() { return std::exchange(refused, GL_NO_ERROR); }
+void glGetIntegerv(GLenum what, GLint* out) { *out = what == GL_MAJOR_VERSION ? 3 : what == GL_MINOR_VERSION ? 1 : what == GL_TEXTURE_BUFFER_BINDING ? GLint(buffer_of_texture) : 0; }
+const GLubyte* glGetString(GLenum) { return reinterpret_cast<const GLubyte*>("GL_OES_copy_image GL_OES_texture_buffer GL_EXT_texture_buffer"); }
+void glTexBuffer(GLenum, GLenum, GLuint) { refused = GL_INVALID_OPERATION; }
+void glCopyImageSubData(GLuint, GLenum, GLint, GLint, GLint, GLint, GLuint, GLenum, GLint, GLint, GLint, GLint, GLsizei, GLsizei, GLsizei) { refused = GL_INVALID_OPERATION; }
+void glBlendBarrier() { refused = GL_INVALID_OPERATION; }
 EGLDisplay eglGetDisplay(EGLNativeDisplayType) { return thing<void>(10); }
 EGLSurface eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint*) { return thing<void>(11); }
 EGLint eglGetError() { return EGL_SUCCESS; }
@@ -315,18 +332,30 @@ __eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
   const std::string_view asked = name;
   const auto is = [](auto* function) { return reinterpret_cast<__eglMustCastToProperFunctionPointerType>(function); };
   return asked == "eglGetNextFrameIdANDROID" ? is(next_frame) : asked == "eglGetFrameTimestampSupportedANDROID" ? is(timestamp_supported) :
-         asked == "eglGetFrameTimestampsANDROID" ? is(timestamps) : nullptr;
+         asked == "eglGetFrameTimestampsANDROID" ? is(timestamps) : asked == "glTexBufferEXT" ? is(buffer_as_texture) :
+         asked == "glCopyImageSubDataOES" ? is(copy_image) : nullptr;
 }
+}
+namespace {
+const std::map<std::string_view, void*>& driver() {
+#define ONE(name) {#name, reinterpret_cast<void*>(name)}
+  static const std::map<std::string_view, void*> all{ONE(glGetError), ONE(glGetIntegerv), ONE(glTexBuffer), ONE(glCopyImageSubData), ONE(glBlendBarrier)};
+#undef ONE
+  return all;
+}
+}  // namespace
+extern "C" {
 void* __real_dlopen(const char*, int);
 void* __real_dlsym(void*, const char*);
 void* __wrap_dlopen(const char* name, int flags) {
   if (name && !std::strcmp(name, "libmediandk.so")) return const_cast<std::map<std::string_view, void*>*>(&media());
   if (name && !std::strcmp(name, "libvrapi.so")) return const_cast<std::map<std::string_view, void*>*>(&headset());
   if (name && !std::strcmp(name, "libopenxr_loader.so")) return const_cast<std::map<std::string_view, void*>*>(&loader());
+  if (name && !std::strcmp(name, "libGLESv3.so")) return const_cast<std::map<std::string_view, void*>*>(&driver());
   return __real_dlopen(name, flags);
 }
 void* __wrap_dlsym(void* library, const char* name) {
-  if (library != &media() && library != &headset() && library != &loader()) return __real_dlsym(library, name);
+  if (library != &media() && library != &headset() && library != &loader() && library != &driver()) return __real_dlsym(library, name);
   const auto& all = *static_cast<const std::map<std::string_view, void*>*>(library);
   const auto it = all.find(name);
   return it == all.end() ? nullptr : it->second;
