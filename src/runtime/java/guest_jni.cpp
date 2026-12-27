@@ -850,7 +850,11 @@ static_assert(std::size(entries) == 229);
   {Slot, #Name, [](hle::CallContext& c) { guard(c, [&](JNIEnv* e) { special_##Name(e, c); }); }},
 #define JNI_CALL(Slot, Name, Mode, Result, Form)                                                     \
   {Slot, #Name, [](hle::CallContext& c) {                                                            \
-     guard(c, [&](JNIEnv* e) { call<Kind::Mode, Return::Result, true>(e, c, ArgumentForm::Form); }); \
+     guard(c, [&](JNIEnv* e) {                                                                       \
+       hle::a32::trace_enter(c);                                                                     \
+       call<Kind::Mode, Return::Result, true>(e, c, ArgumentForm::Form);                             \
+       hle::a32::trace_leave(c);                                                                     \
+     });                                                                                             \
    }},
 const JniEntry entries32[] = {
 #include "java/jni_slots.inc"
