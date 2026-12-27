@@ -42,6 +42,20 @@ int guest(const char* folder) {
   thread.call(library->find_symbol("ANativeActivity_onCreate"), {low_data(std::as_bytes(std::span(activity))), 0, 0});
   return 0;
 }
+// Given "absent": names what the engine has for 64-bit code only, by library. A 32-bit game that calls one hears 0.
+void absent() {
+  using namespace venture;
+  for (const char* name : {"libc.so", "libm.so", "libdl.so", "liblog.so", "libz.so", "libandroid.so", "libEGL.so", "libGLESv2.so", "libOpenSLES.so",
+                           "libaaudio.so", "libmediandk.so", "libstdc++.so", "libjnigraphics.so", "libvrapi.so", "libopenxr_loader.so"}) {
+    auto* library = dynamic_cast<HleLibrary*>(Linker::get().open(name, kRtldNow, nullptr));
+    std::string names;
+    int count = 0;
+    if (library)
+      for (const auto& [function, address] : library->functions())
+        if (!hle::a32::callable(library->soname(), function)) names += ' ' + function, ++count;
+    if (count) std::cout << name << " (" << count << "):" << names << std::endl;
+  }
+}
 // Given "load", a folder and names in it: loads a game's own 32-bit libraries, which runs their constructors, and says
 // what the JIT made of them and what it keeps for that beside the code.
 int load(char** names, int count) {
@@ -91,6 +105,7 @@ int main(int argc, char** argv) try {
   a32_host::register_libraries();
   if (loads) std::_Exit(load(argv + 2, argc - 2));
   if (plays) std::_Exit(guest(argv[2]));
+  if (argc == 2 && !std::strcmp(argv[1], "absent")) absent(), std::_Exit(0);
 
   int missing = 0;
   const auto find = [&](const char* library, const char* name) {

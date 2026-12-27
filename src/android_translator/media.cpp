@@ -303,7 +303,11 @@ int codec_configure(Address c, Address f, std::uint32_t window, std::uint32_t, s
   if (!codec || !format) return kNoSuchObject;
   auto* const surface = window ? static_cast<ANativeWindow*>(named_object(Kind::window, window)) : nullptr;
   if (window && !surface) return kNoSuchThing;
-  return DEVICE(AMediaCodec_configure)(codec->real, format->real, surface, nullptr, flags);
+  const char* type = nullptr;
+  DEVICE(AMediaFormat_getString)(format->real, "mime", &type);
+  const int out = DEVICE(AMediaCodec_configure)(codec->real, format->real, surface, nullptr, flags);
+  log::info("media", "A decoder for {}, {}: {}", type ? type : "?", surface ? "onto a surface" : "into memory", out);
+  return out;
 }
 int codec_start(Address c) {
   const auto codec = find<Codec>(c);

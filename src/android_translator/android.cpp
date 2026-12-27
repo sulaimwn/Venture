@@ -3,6 +3,7 @@
 // Sensors read as absent: a headset game takes its poses from VrApi.
 #include <jni.h>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <span>
@@ -40,10 +41,16 @@ ANativeWindow* window(CallContext& c) { return static_cast<ANativeWindow*>(named
 void give(CallContext& c, std::int32_t value) { c.return_x(static_cast<std::uint32_t>(value)); }
 
 void from_surface(CallContext& c) {
+  hle::a32::trace_enter(c);
   java::jni32::PinScope pins;
-  auto* surface = java::jni32::object(static_cast<std::uint32_t>(c.x(1)));
-  auto* out = surface ? ANativeWindow_fromSurface(java::env_no_attach(), surface) : nullptr;
+  const auto name = static_cast<std::uint32_t>(c.x(1));
+  auto* const surface = java::jni32::object(name);
+  auto* const out = surface ? ANativeWindow_fromSurface(java::env_no_attach(), surface) : nullptr;
+  static std::atomic<int> told{0};
+  if (!out && told.fetch_add(1) < 8)
+    log::warn("android", "The game gets no window for its surface {:#x}: {}", name, surface ? "Android has none" : "there is no such object");
   c.return_x(name_object(Kind::window, out));
+  hle::a32::trace_leave(c);
 }
 constexpr std::uint32_t sensor_manager = 0x53454e53, sensor_queue = 0x51554555;  // opaque, never dereferenced
 void nothing(CallContext& c) { c.return_x(0); }

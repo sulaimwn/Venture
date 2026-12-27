@@ -37,10 +37,12 @@ template <class T> void give(hle::CallContext& c, T value) {
 template <auto F> struct Plain;
 template <class R, class... A, R (*F)(A...)> struct Plain<F> {
   static void call(hle::CallContext& c) {
+    hle::a32::trace_enter(c);
     hle::a32::ArgCursor32 at(c.cpu(), c.registers32());
     std::tuple<A...> arguments{take<A>(c, at)...};
     if constexpr (std::is_void_v<R>) std::apply(F, arguments);
     else give(c, std::apply(F, arguments));
+    hle::a32::trace_leave(c);
   }
 };
 struct Function { std::string_view name; hle::Handler handler; };
