@@ -28,6 +28,7 @@
 #include <condition_variable>
 #include <cstdlib>
 #include <cstring>
+#include <format>
 #include <mutex>
 #include <map>
 #include <optional>
@@ -48,6 +49,17 @@ constexpr const char* names[count] = {"memory_read", "memory_write", "exclusive_
 const char* const path = environment::getenv("VENTURE_JIT_CODE_STATS");
 std::array<std::atomic<std::uint64_t>, count> events{};
 inline void hit(Event e) { if (path) [[unlikely]] events[e].fetch_add(1, std::memory_order_relaxed); }
+}
+// In every log: how much of a game was translated, and what that takes. Each thread translates for itself, so
+// many of Unreal's make a lot of it; blocks dropped by the thousand would mean the same code again and again.
+void report_translation() {
+  static std::atomic<std::uint64_t> next{1u << 16};
+  const auto compiled = Dynarmic::GetCompileTotals();
+  auto due = next.load(std::memory_order_relaxed);
+  if (compiled.blocks < due || !next.compare_exchange_strong(due, due * 2)) return;
+  const auto held = Dynarmic::GetCacheTotals();
+  log::info("cpu", "A32 blocks translated: {} in {} ms on all threads{}", compiled.blocks, compiled.ns / 1'000'000,
+            held.code ? std::format("; {} dropped; {} MiB of code and {} MiB of records are held", held.dropped, held.code >> 20, held.records >> 20) : "");
 }
 using Dynarmic::HaltReason;
 using Dynarmic::A32::VAddr;
@@ -351,6 +363,7 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
   bool PreCodeReadHook(bool thumb, VAddr p, Dynarmic::A32::IREmitter& ir) override {
     const auto start = Dynarmic::A32::LocationDescriptor{ir.block.Location()}.PC();
     if (p == start) [[unlikely]] {
+      report_translation();
       // Diagnostics: VENTURE_TRACE_A32_CODE=<soname> logs each block of that
       // library as it is first translated, which shows how far its code ran.
       static const char* traced = environment::getenv("VENTURE_TRACE_A32_CODE");

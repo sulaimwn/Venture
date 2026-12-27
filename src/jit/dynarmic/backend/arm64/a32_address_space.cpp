@@ -250,6 +250,7 @@ void A32AddressSpace::GenerateIR(IR::Block& ir_block, IR::LocationDescriptor des
 
 void A32AddressSpace::InvalidateCacheRanges(const boost::icl::interval_set<u32>& ranges) {
     InvalidateBasicBlocks(block_ranges.InvalidateRanges(ranges));
+    ReclaimDroppedCode();
 }
 
 void A32AddressSpace::EmitPrelude() {

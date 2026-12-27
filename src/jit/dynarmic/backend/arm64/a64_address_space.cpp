@@ -564,6 +564,7 @@ void A64AddressSpace::GenerateIR(IR::Block& ir_block, IR::LocationDescriptor des
 
 void A64AddressSpace::InvalidateCacheRanges(const boost::icl::interval_set<u64>& ranges) {
     InvalidateBasicBlocks(block_ranges.InvalidateRanges(ranges));
+    ReclaimDroppedCode();
 }
 
 void A64AddressSpace::EmitPrelude() {

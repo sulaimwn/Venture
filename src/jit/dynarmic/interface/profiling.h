@@ -54,4 +54,11 @@ void SetCompileMarker(std::atomic<std::uint64_t>* marker) noexcept;
 // their outermost compiles took, process-wide. Two relaxed adds per compile.
 struct CompileTotals { std::uint64_t blocks = 0, ns = 0; };
 CompileTotals GetCompileTotals() noexcept;
+// Venture: what the code caches of all threads hold now, in bytes: code, and
+// the records kept beside it. dropped counts blocks since the start whose code
+// was given up (guest code that changed, a fastmem access that faulted), so a
+// loop of compiling and dropping shows. Counted by the arm64 backend.
+struct CacheTotals { std::uint64_t code = 0, records = 0, dropped = 0; };
+CacheTotals GetCacheTotals() noexcept;
+void CountCache(std::int64_t code, std::int64_t records, std::uint64_t dropped) noexcept;
 }

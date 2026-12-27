@@ -8,9 +8,9 @@
 
 #pragma once
 
-#include <map>
-#include <vector>
+#include <deque>
 #include <optional>
+#include <vector>
 
 #include "common/common_types.h"
 #include <oaknut/code_block.hpp>
@@ -115,13 +115,61 @@ protected:
     }
 
     std::size_t GetRemainingSize();
-    EmittedBlockInfo Emit(IR::Block ir_block);
-    void Link(EmittedBlockInfo& block);
-    void LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list);
-    // Venture: call SyncPatchedCode once done relinking.
-    void RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr);
+    CodePtr Emit(IR::Block& block);
+
+    // Venture: what is kept of a block beside its code: a few dozen bytes in plain
+    // arrays. Every thread of a game has an AddressSpace of its own, and a 32-bit
+    // Unreal game runs forty of them with some ten thousand blocks each. Three hash
+    // tables for each block, whose smallest size is 29 entries, once took eight
+    // times the memory of the code and ended such games within seconds.
+    // Host code is named by its offset in the cache. Blocks are emitted one behind
+    // the other, so `blocks` is sorted by it, and a block's links and fastmem
+    // accesses lie together: they end where those of the next block begin.
+    static constexpr u32 none = UINT32_MAX;
+    struct BlockRecord {
+        IR::LocationDescriptor location;
+        u32 entry;
+        u32 links;
+        u32 accesses;
+    };
+    struct LinkRecord {  // one place that goes to another block
+        u32 code;
+        u32 unlinked;  // where a Branch goes while the target has no code; 0: on, to the next instruction
+        u32 next;      // the next link to the same target
+        BlockRelocationType type;
+        bool dropped = false;  // its block was
+    };
+    struct AccessRecord {  // one fastmem access, and what a fault there does
+        u32 code;
+        u32 fallback;
+        u32 marker : 31;  // the second part of its DoNotFastmemMarker
+        u32 recompile : 1;
+    };
+    // A location that has code now (what was compiled for it before may still be in `blocks`), or that others link to.
+    struct TargetRecord {
+        u32 entry = none;
+        u32 links = none;
+    };
+    std::deque<BlockRecord> blocks;
+    std::deque<LinkRecord> links;
+    std::deque<AccessRecord> accesses;
+    ::Common::unordered_map<IR::LocationDescriptor, TargetRecord> targets;
+    std::size_t dropped_code = 0;  // bytes of the cache that belong to blocks which were dropped
+
+    CodePtr CodeAt(u32 offset) const { return offset == none ? nullptr : reinterpret_cast<CodePtr>(mem.ptr()) + offset; }
+    // The block whose code (with the literals behind it) holds an offset, or blocks.size().
+    std::size_t FindBlock(std::size_t offset) const;
+    void Link(const EmittedBlockInfo& block_info);
+    void PatchLink(const LinkRecord& link, CodePtr target_ptr);
+    // Call SyncPatchedCode once done relinking.
+    void Relink(TargetRecord& target, CodePtr target_ptr);
     void SyncPatchedCode();
     std::vector<std::pair<std::uintptr_t, std::size_t>> patched_code;  // begin, size: written, not synchronized yet
+    // Starts anew when most of the cache is code that was dropped. Not while guest code runs: it may be in such a block.
+    void ReclaimDroppedCode();
+    // For GetCacheTotals: what this cache has reported so far.
+    std::size_t counted_code = 0, counted_records = 0;
+    void CountTotals(std::uint64_t dropped = 0);
 
     FakeCall FastmemCallback(u64 host_pc);
 
@@ -151,16 +199,11 @@ protected:
     FastDispatchTable fast_dispatch_table;
 
     IR::Block ir_block;
+    EmittedBlockInfo emitted;
+    std::optional<EmitConfig> emit_config;  // GetEmitConfig's, once
     const std::size_t code_cache_size;
     oaknut::CodeBlock mem;
     oaknut::CodeGenerator code;
-
-    // A IR::LocationDescriptor will have one current CodePtr.
-    // However, there can be multiple other CodePtrs which are older, previously invalidated blocks.
-    std::map<CodePtr, IR::LocationDescriptor> reverse_block_entries;
-    ::Common::unordered_map<IR::LocationDescriptor, CodePtr> block_entries;
-    ::Common::unordered_map<CodePtr, EmittedBlockInfo> block_infos;
-    ::Common::unordered_map<IR::LocationDescriptor, ::Common::unordered_set<CodePtr>> block_references;
 
     ExceptionHandler exception_handler;
     FastmemManager fastmem_manager;

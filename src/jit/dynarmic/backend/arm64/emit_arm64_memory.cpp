@@ -897,7 +897,7 @@ void FastmemEmitReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::In
     }();
 
     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fold_fpsr, fallback, end, fastmem_location, folded_op] {
-        ctx.ebi.fastmem_patch_info.emplace(
+        ctx.ebi.fastmem_patch_info.emplace_back(
             fastmem_location - ctx.ebi.entry_point,
             FastmemPatchInfo{
                 .marker = marker,
@@ -974,7 +974,7 @@ void FastmemEmitWriteMemory(oaknut::CodeGenerator& code, EmitContext& ctx, IR::I
     }();
 
     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fold_fpsr, fallback, end, fastmem_location, folded_op] {
-        ctx.ebi.fastmem_patch_info.emplace(
+        ctx.ebi.fastmem_patch_info.emplace_back(
             fastmem_location - ctx.ebi.entry_point,
             FastmemPatchInfo{
                 .marker = marker,
@@ -1258,7 +1258,7 @@ void InlineEmitExclusiveReadMemory(oaknut::CodeGenerator& code, EmitContext& ctx
         const auto fastmem_location = EmitMemoryLdr<bitsize>(code, Rvalue->index(), Xbase, Xoffset, ordered, ShouldExt32(ctx));
 
         ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker = *marker, Xaddr = *Xaddr, Rvalue = *Rvalue, ordered, fallback, end, fastmem_location] {
-            ctx.ebi.fastmem_patch_info.emplace(
+            ctx.ebi.fastmem_patch_info.emplace_back(
                 fastmem_location - ctx.ebi.entry_point,
                 FastmemPatchInfo{
                     .marker = marker,
@@ -1444,7 +1444,7 @@ void InlineEmitExclusiveWriteMemory(oaknut::CodeGenerator& code, EmitContext& ct
         ctx.deferred_emits.emplace_back([&code, &ctx, marker = *marker, fallback, end, load_location, store_location, emit_fallback_call] {
             const auto call_pc = std::bit_cast<u64>(code.xptr<void*>());
             for (const auto location : {load_location, store_location}) {
-                ctx.ebi.fastmem_patch_info.emplace(
+                ctx.ebi.fastmem_patch_info.emplace_back(
                     location - ctx.ebi.entry_point,
                     FastmemPatchInfo{
                         .marker = marker,
@@ -1540,7 +1540,7 @@ void InlineEmitExclusiveReadMemory128(oaknut::CodeGenerator& code, EmitContext& 
         ctx.deferred_emits.emplace_back([&code, &ctx, marker = *marker, fallback, end, load_location, store_location, Xtemp, emit_fallback_call] {
             const auto call_pc = std::bit_cast<u64>(code.xptr<void*>());
             for (const auto location : {load_location, store_location}) {
-                ctx.ebi.fastmem_patch_info.emplace(
+                ctx.ebi.fastmem_patch_info.emplace_back(
                     location - ctx.ebi.entry_point,
                     FastmemPatchInfo{
                         .marker = marker,
@@ -1674,7 +1674,7 @@ void InlineEmitExclusiveWriteMemory128(oaknut::CodeGenerator& code, EmitContext&
         ctx.deferred_emits.emplace_back([&code, &ctx, marker = *marker, fallback, end, load_location, store_location, emit_fallback_call] {
             const auto call_pc = std::bit_cast<u64>(code.xptr<void*>());
             for (const auto location : {load_location, store_location}) {
-                ctx.ebi.fastmem_patch_info.emplace(
+                ctx.ebi.fastmem_patch_info.emplace_back(
                     location - ctx.ebi.entry_point,
                     FastmemPatchInfo{
                         .marker = marker,
@@ -1933,7 +1933,7 @@ static void EmitInlineAtomicFallback(oaknut::CodeGenerator& code, EmitContext& c
     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker, op, addr, value, desired, result, fallback, end, load_location, store_location] {
         const auto call_pc = std::bit_cast<u64>(code.xptr<void*>());
         for (const auto location : {load_location, store_location}) {
-            ctx.ebi.fastmem_patch_info.emplace(
+            ctx.ebi.fastmem_patch_info.emplace_back(
                 location - ctx.ebi.entry_point,
                 FastmemPatchInfo{
                     .marker = marker,
@@ -1998,7 +1998,7 @@ bool EmitInlineCompareAndSwap128(oaknut::CodeGenerator& code, EmitContext& ctx, 
     code.l(*end);
 
     ctx.deferred_emits.emplace_back([&code, &ctx, inst, marker = *marker, fallback, end, location] {
-        ctx.ebi.fastmem_patch_info.emplace(
+        ctx.ebi.fastmem_patch_info.emplace_back(
             location - ctx.ebi.entry_point,
             FastmemPatchInfo{
                 .marker = marker,

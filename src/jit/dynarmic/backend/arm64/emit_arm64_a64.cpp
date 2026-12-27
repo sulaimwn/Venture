@@ -363,11 +363,11 @@ static void EmitCurrentLocation(oaknut::CodeGenerator& code) {
 // line; unlinked, it (and `exit`, for a halt or cycle check) jumps to a PC
 // store and dispatcher return emitted with the block's deferred code.
 static void EmitCompactBlockLink(oaknut::CodeGenerator& code, EmitContext& ctx, IR::LocationDescriptor next, SharedLabel exit) {
-    const std::size_t index = ctx.ebi.block_relocations[next].size();
+    const std::size_t index = ctx.ebi.block_relocations.size();
     EmitBlockLinkRelocation(code, ctx, next, BlockRelocationType::Branch);
     ctx.deferred_emits.emplace_back([&code, &ctx, next, index, exit] {
         code.l(*exit);
-        ctx.ebi.block_relocations[next][index].unlinked_offset = code.xptr<CodePtr>() - ctx.ebi.entry_point;
+        ctx.ebi.block_relocations[index].unlinked_offset = code.xptr<CodePtr>() - ctx.ebi.entry_point;
         code.MOV(Xscratch0, A64::LocationDescriptor{next}.PC());
         code.STR(Xscratch0, Xstate, offsetof(A64JitState, pc));
         EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);

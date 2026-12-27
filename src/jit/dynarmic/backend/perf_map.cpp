@@ -17,6 +17,7 @@ thread_local CompileTimingScope* current_compile = nullptr;
 thread_local std::atomic<std::uint64_t>* compile_marker = nullptr;
 thread_local unsigned compile_depth = 0;
 std::atomic<std::uint64_t> compiled_blocks{0}, compile_ns{0};
+std::atomic<std::uint64_t> cached_code{0}, cached_records{0}, dropped_blocks{0};
 std::uint64_t CompileNow() noexcept {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -26,6 +27,15 @@ void SetCompileTimingCallback(CompileTimingCallback cb) { compile_timing_callbac
 void SetCompileMarker(std::atomic<std::uint64_t>* marker) noexcept { compile_marker = marker; }
 CompileTotals GetCompileTotals() noexcept {
     return {compiled_blocks.load(std::memory_order_relaxed), compile_ns.load(std::memory_order_relaxed)};
+}
+CacheTotals GetCacheTotals() noexcept {
+    return {cached_code.load(std::memory_order_relaxed), cached_records.load(std::memory_order_relaxed), dropped_blocks.load(std::memory_order_relaxed)};
+}
+void CountCache(std::int64_t code, std::int64_t records, std::uint64_t dropped) noexcept {
+    // Modulo 2^64, so a negative number takes away.
+    cached_code.fetch_add(static_cast<std::uint64_t>(code), std::memory_order_relaxed);
+    cached_records.fetch_add(static_cast<std::uint64_t>(records), std::memory_order_relaxed);
+    if (dropped) dropped_blocks.fetch_add(dropped, std::memory_order_relaxed);
 }
 CompileTimingScope::CompileTimingScope(std::uint64_t pc, bool a32, std::uint64_t descriptor) noexcept {
     // Only the owning thread writes its marker: a plain load and store suffice.

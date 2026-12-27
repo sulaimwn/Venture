@@ -66,11 +66,11 @@ static void EmitSetUpperLocationDescriptor(oaknut::CodeGenerator& code, EmitCont
 // return emitted with the block's deferred code, as the x64 backend's
 // compact_block_links does with its cold-region stubs.
 static void EmitCompactBlockLink(oaknut::CodeGenerator& code, EmitContext& ctx, IR::LocationDescriptor next, SharedLabel exit) {
-    const std::size_t index = ctx.ebi.block_relocations[next].size();
+    const std::size_t index = ctx.ebi.block_relocations.size();
     EmitBlockLinkRelocation(code, ctx, next, BlockRelocationType::Branch);
     ctx.deferred_emits.emplace_back([&code, &ctx, next, index, exit] {
         code.l(*exit);
-        ctx.ebi.block_relocations[next][index].unlinked_offset = code.xptr<CodePtr>() - ctx.ebi.entry_point;
+        ctx.ebi.block_relocations[index].unlinked_offset = code.xptr<CodePtr>() - ctx.ebi.entry_point;
         code.MOV(Wscratch0, A32::LocationDescriptor{next}.PC());
         code.STR(Wscratch0, Xstate, offsetof(A32JitState, regs) + sizeof(u32) * 15);
         EmitRelocation(code, ctx, LinkTarget::ReturnToDispatcher);

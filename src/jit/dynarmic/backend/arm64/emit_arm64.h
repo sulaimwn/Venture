@@ -17,7 +17,6 @@
 #include <vector>
 
 #include "common/common_types.h"
-#include "common/container/unordered_map.h"
 
 #include "dynarmic/backend/arm64/fastmem.h"
 #include "dynarmic/backend/arm64/host_feature.h"
@@ -117,6 +116,7 @@ enum class BlockRelocationType {
 };
 
 struct BlockRelocation {
+    IR::LocationDescriptor target;
     std::ptrdiff_t code_offset;
     BlockRelocationType type;
     /// Venture: where an unlinked Branch site jumps (offset from the entry
@@ -124,12 +124,14 @@ struct BlockRelocation {
     std::ptrdiff_t unlinked_offset = 0;
 };
 
+// Venture: what emitting one block hands over. It is not kept: AddressSpace
+// takes the few numbers it needs later into its own tables.
 struct EmittedBlockInfo {
     CodePtr entry_point;
     std::size_t size;
     std::vector<Relocation> relocations;
-    ::Common::unordered_map<IR::LocationDescriptor, std::vector<BlockRelocation>> block_relocations;
-    ::Common::unordered_map<std::ptrdiff_t, FastmemPatchInfo> fastmem_patch_info;
+    std::vector<BlockRelocation> block_relocations;
+    std::vector<std::pair<std::ptrdiff_t, FastmemPatchInfo>> fastmem_patch_info;
     // Venture: guest code [first, second] outside the block that its code
     // depends on (nzcv_exit_liveness), registered with the block's range.
     std::vector<std::pair<u64, u64>> dependent_ranges;
@@ -249,7 +251,8 @@ struct EmitConfig {
     std::function<std::optional<u32>(u64)> read_code;
 };
 
-EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& emit_conf, FastmemManager& fastmem_manager);
+// Venture: ebi is the caller's, so that its lists keep their memory from block to block.
+void EmitArm64(oaknut::CodeGenerator& code, IR::Block& block, const EmitConfig& emit_conf, FastmemManager& fastmem_manager, EmittedBlockInfo& ebi);
 
 template<IR::Opcode op>
 void EmitIR(oaknut::CodeGenerator& code, EmitContext& ctx, IR::Inst* inst);

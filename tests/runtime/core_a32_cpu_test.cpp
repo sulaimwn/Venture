@@ -238,6 +238,96 @@ TEST_CASE("A32 invalidation replaces every ARM and Thumb block in a range") {
   backend->invalidate(start + 56, 4);
   for (unsigned i = 1; i <= 6; ++i) run(start + i * 4, 9);
 }
+// What the arm64 backend's code caches hold; the x86-64 one does not count.
+#if defined(__aarch64__) || defined(_M_ARM64)
+constexpr bool counted = true;
+#else
+constexpr bool counted = false;
+#endif
+TEST_CASE("A32 blocks keep short records, whose number falls with the code cache") {
+  // 32-bit Unreal games compile hundreds of thousands of blocks on forty
+  // threads: with kilobytes of records for each, Android ended them.
+  FillerCode filler;
+  constexpr unsigned count = 4000;
+  auto* words = g2h<std::uint32_t>(filler_base);
+  for (unsigned i = 0; i < count; ++i) {
+    *words++ = 0xe5942000;  // ldr r2,[r4]
+    *words++ = 0xe0800002;  // add r0,r0,r2
+    *words++ = 0xeaffffff;  // b to the next instruction
+  }
+  *words = svc;
+  test::A32Memory m;
+  const auto query = [](GuestAddr p, std::uint64_t n, std::uint32_t prot) noexcept {
+    return test::A32Memory::query(p, n, prot) || (p >= filler_base && p + n <= filler_base + filler_size && !(prot & ~(kProtRead | kProtExec)));
+  };
+  *g2h<std::uint32_t>(data) = 3;
+  const auto before = Dynarmic::GetCacheTotals();
+  {
+    auto backend = make_a32_backend({1, query}); auto cpu = backend->create_cpu();
+    for (int again = 0; again < 2; ++again) {
+      cpu->set_x(0, 0); cpu->set_x(4, data); cpu->set_pc(filler_base);
+      REQUIRE(cpu->run() == CpuExit::Svc);
+      CHECK(cpu->x(0) == 3 * count);
+    }
+    const auto held = Dynarmic::GetCacheTotals();
+    const auto records = (held.records - before.records) / count, code = (held.code - before.code) / count;
+    MESSAGE(records, " bytes of records and ", code, " of code for a block");
+    CHECK(held.records - before.records < 400 * count);
+    CHECK(held.dropped == before.dropped);
+    if (counted) CHECK(held.records > before.records);
+  }
+  const auto after = Dynarmic::GetCacheTotals();
+  CHECK(after.records == before.records);
+  CHECK(after.code == before.code);
+}
+TEST_CASE("A32 a block that changes again and again is linked anew, and the code cache does not fill with its past") {
+  test::A32Memory m; auto backend = make_a32_backend({1, m.query}); auto cpu = backend->create_cpu();
+  constexpr unsigned loads = 48, rounds = 4000;
+  std::vector<std::uint32_t> code;
+  const auto next = [&] { code.push_back(0xeaffffff); };
+  code.push_back(0xe2800001); next();                                                       // add r0,r0,#1
+  const auto changed = code.size();
+  code.push_back(0xe3a01000);                                                               // mov r1,#0, then #1, #2...
+  for (unsigned i = 0; i < loads; ++i) code.push_back(0xe5942000 | (i * 4)), code.push_back(0xe0800002);  // ldr r2,[r4,#4*i]; add r0,r0,r2
+  next();
+  code.push_back(0xe0800001);                                                               // add r0,r0,r1
+  code.push_back(0xe2533001); code.push_back(0x1a000000 | ((0u - unsigned(code.size()) - 2) & 0xffffff));  // subs r3,r3,#1; bne to the start
+  code.push_back(svc);
+  std::memcpy(g2h(m.base), code.data(), code.size() * 4);
+  for (unsigned i = 0; i < loads; ++i) g2h<std::uint32_t>(data)[i] = i;
+  constexpr unsigned sum = loads * (loads - 1) / 2;
+  const auto before = Dynarmic::GetCacheTotals();
+  std::uint64_t most = 0;
+  unsigned wrong = 0;
+  for (unsigned i = 0; i < rounds; ++i) {
+    g2h<std::uint32_t>(m.base)[changed] = 0xe3a01000 | (i & 0xff);
+    backend->invalidate(m.base + changed * 4, 4);
+    cpu->set_x(0, 0); cpu->set_x(3, 3); cpu->set_x(4, data); cpu->set_pc(m.base);
+    REQUIRE(cpu->run() == CpuExit::Svc);
+    wrong += cpu->x(0) != 3 * (1 + sum + (i & 0xff));
+    most = std::max(most, Dynarmic::GetCacheTotals().code - before.code);
+  }
+  CHECK(wrong == 0);
+  const auto kilobytes = most >> 10;
+  MESSAGE("at most ", kilobytes, " KiB of code");
+  CHECK(most < (18u << 20));
+  if (counted) CHECK(Dynarmic::GetCacheTotals().dropped - before.dropped >= rounds - 1);
+}
+TEST_CASE("A32 an access that cannot be made directly costs its block one more compilation, not one each time") {
+  test::A32Memory m; auto backend = make_a32_backend({1, m.query}); auto cpu = backend->create_cpu();
+  const auto load = m.arm(0x600, {0xe5902000, 0xe5943000, svc});  // ldr r2,[r0]; ldr r3,[r4]
+  const auto before = Dynarmic::GetCompileTotals();
+  *g2h<std::uint32_t>(data) = 8;
+  for (int i = 0; i < 50; ++i) {
+    cpu->set_x(0, 0); cpu->set_x(4, data); cpu->set_pc(load);
+    REQUIRE(cpu->run() == CpuExit::MemoryFault);
+    CHECK(cpu->pc() == load);
+    cpu->set_x(0, data); cpu->set_pc(load);
+    REQUIRE(cpu->run() == CpuExit::Svc);
+    CHECK(cpu->x(3) == 8);
+  }
+  CHECK(Dynarmic::GetCompileTotals().blocks - before.blocks <= 6);
+}
 TEST_CASE("A32 barrier interrupted by new code elsewhere goes on with the next instruction") {
   // Mono's locks are mcr p15 barriers, and another thread that compiles a
   // method halts every CPU. A CPU halted at the barrier must not start over at

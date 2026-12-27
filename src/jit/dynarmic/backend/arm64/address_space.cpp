@@ -10,6 +10,7 @@
 #include <cstdio>
 
 #include <bit>
+#include <utility>
 
 #include "dynarmic/backend/perf_map.h"
 #include "dynarmic/interface/profiling.h"
@@ -30,6 +31,7 @@
 #    include <cstring>
 #else
 #    include <sys/mman.h>
+#    include <unistd.h>
 #endif
 
 namespace Dynarmic::Backend::Arm64 {
@@ -87,29 +89,39 @@ AddressSpace::AddressSpace(std::size_t code_cache_size)
     });
 }
 
-AddressSpace::~AddressSpace() = default;
+AddressSpace::~AddressSpace() {
+    CountCache(-static_cast<s64>(counted_code), -static_cast<s64>(counted_records), 0);
+}
+
+void AddressSpace::CountTotals(std::uint64_t dropped) {
+    const std::size_t written = static_cast<std::size_t>(code.offset());
+    const std::size_t records = blocks.size() * sizeof(BlockRecord) + links.size() * sizeof(LinkRecord) + accesses.size() * sizeof(AccessRecord)
+                              + targets.bucket_count() * (sizeof(decltype(targets)::value_type) + 1);
+    CountCache(static_cast<s64>(written - counted_code), static_cast<s64>(records - counted_records), dropped);
+    counted_code = written;
+    counted_records = records;
+}
 
 CodePtr AddressSpace::Get(IR::LocationDescriptor descriptor) {
-    if (const auto iter = block_entries.find(descriptor); iter != block_entries.end()) {
-        return iter->second;
-    }
-    return nullptr;
+    const auto iter = targets.find(descriptor);
+    return iter != targets.end() ? CodeAt(iter->second.entry) : nullptr;
+}
+
+std::size_t AddressSpace::FindBlock(std::size_t offset) const {
+    const auto after = std::upper_bound(blocks.begin(), blocks.end(), offset, [](std::size_t at, const BlockRecord& block) { return at < block.entry; });
+    return after == blocks.begin() ? blocks.size() : static_cast<std::size_t>(after - blocks.begin()) - 1;
 }
 
 std::optional<IR::LocationDescriptor> AddressSpace::ReverseGetLocation(CodePtr host_pc) {
-    if (auto iter = reverse_block_entries.upper_bound(host_pc); iter != reverse_block_entries.begin()) {
-        // upper_bound locates the first value greater than host_pc, so we need to decrement
-        --iter;
-        return iter->second;
+    if (const auto index = FindBlock(host_pc - CodeAt(0)); index != blocks.size()) {
+        return blocks[index].location;
     }
     return std::nullopt;
 }
 
 CodePtr AddressSpace::ReverseGetEntryPoint(CodePtr host_pc) {
-    if (auto iter = reverse_block_entries.upper_bound(host_pc); iter != reverse_block_entries.begin()) {
-        // upper_bound locates the first value greater than host_pc, so we need to decrement
-        --iter;
-        return iter->first;
+    if (const auto index = FindBlock(host_pc - CodeAt(0)); index != blocks.size()) {
+        return CodeAt(blocks[index].entry);
     }
     return nullptr;
 }
@@ -122,24 +134,25 @@ CodePtr AddressSpace::GetOrEmit(IR::LocationDescriptor descriptor) {
     SetCompilePhase(CompilePhase::Decode);
     GenerateIR(ir_block, descriptor);
     SetCompilePhase(CompilePhase::Emit);
-    const EmittedBlockInfo block_info = Emit(std::move(ir_block));
+    const CodePtr entry_point = Emit(ir_block);
     SetCompilePhase(CompilePhase::Finalize);
     timing.Complete();
-    return block_info.entry_point;
+    return entry_point;
 }
 
 void AddressSpace::InvalidateBasicBlocks(const ::Common::unordered_set<IR::LocationDescriptor>& descriptors) {
     UnprotectCodeMemory();
+    std::uint64_t dropped = 0;
 
     for (const auto& descriptor : descriptors) {
-        const auto iter = block_entries.find(descriptor);
-        if (iter == block_entries.end()) {
+        const auto iter = targets.find(descriptor);
+        if (iter == targets.end() || iter->second.entry == none) {
             continue;
         }
 
         // Unlink before removal because InvalidateBasicBlocks can be called within a fastmem callback,
         // and the currently executing block may have references to itself which need to be unlinked.
-        RelinkForDescriptor(descriptor, nullptr);
+        Relink(iter->second, nullptr);
 
         if (!fast_dispatch_table.empty()) {
             FastDispatchEntry& entry = fast_dispatch_table[FastDispatchIndex(descriptor.Value())];
@@ -148,8 +161,16 @@ void AddressSpace::InvalidateBasicBlocks(const ::Common::unordered_set<IR::Locat
             }
         }
 
-        block_entries.erase(iter);
+        // Its records stay: a block dropped within a fastmem callback runs on, to its next access.
+        const std::size_t index = FindBlock(std::exchange(iter->second.entry, none));
+        const bool last = index + 1 == blocks.size();
+        for (std::size_t i = blocks[index].links; i < (last ? links.size() : blocks[index + 1].links); ++i) {
+            links[i].dropped = true;
+        }
+        dropped_code += (last ? static_cast<std::size_t>(code.offset()) : blocks[index + 1].entry) - blocks[index].entry;
+        ++dropped;
     }
+    CountTotals(dropped);
     SyncPatchedCode();
     // Sites keep only a PC and code: any invalidation empties them all (x64).
     ResetDispatchSites();
@@ -168,18 +189,36 @@ void AddressSpace::ClearCache() {
     fast_dispatch_table.Clear();
     ResetDispatchSites();
     next_dispatch_site = 0;
-    block_entries.clear();
-    reverse_block_entries.clear();
-    block_infos.clear();
-    block_references.clear();
+    blocks.clear();
+    links.clear();
+    accesses.clear();
+    targets.clear();
+    dropped_code = 0;
     ClearBlockRanges();
+#ifdef __linux__
+    // The pages go back to the system until new code needs them.
+    const std::size_t page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+    const std::size_t first = (static_cast<std::size_t>(prelude_info.end_of_prelude) + page - 1) & ~(page - 1);
+    const std::size_t last = (static_cast<std::size_t>(code.offset()) + page - 1) & ~(page - 1);
+    if (last > first) {
+        madvise(reinterpret_cast<CodePtr>(mem.ptr()) + first, last - first, MADV_DONTNEED);
+    }
+#endif
     code.set_offset(prelude_info.end_of_prelude);
+    CountTotals();
     // Venture: a clear inside Run (a compile that found the cache full) leaves
     // the return stack buffer, which lives on the run's stack, pointing into
     // code that is about to be overwritten; the dispatcher resets it (as x64
     // resets its RSB on every cache clear).
     rsb_reset_pending = 1;
     PerfMapClear();
+}
+
+void AddressSpace::ReclaimDroppedCode() {
+    constexpr std::size_t worthwhile = 8 * 1024 * 1024;
+    if (dropped_code > worthwhile && dropped_code > static_cast<std::size_t>(code.offset() - prelude_info.end_of_prelude) / 2) {
+        ClearCache();
+    }
 }
 
 void AddressSpace::EmitRSBResetAfterCompile(oaknut::Label& l_return_to_dispatcher) {
@@ -277,50 +316,59 @@ void AddressSpace::ResolveHostAddresses(const std::uintptr_t* addresses, std::ui
         if (addresses[i] < first || addresses[i] - first >= CodeSize()) {
             continue;
         }
-        auto it = reverse_block_entries.upper_bound(reinterpret_cast<CodePtr>(addresses[i]));
-        if (it == reverse_block_entries.begin()) {
-            continue;
+        if (const auto index = FindBlock(addresses[i] - first); index != blocks.size()) {
+            locations[i] = blocks[index].location.Value();
         }
-        --it;
-        locations[i] = it->second.Value();
     }
 }
 
 void AddressSpace::ReserveBlocks(std::size_t count) {
-    block_entries.reserve(block_entries.size() + count);
-    block_infos.reserve(block_infos.size() + count);
+    targets.reserve(targets.size() + count);
 }
 
 std::size_t AddressSpace::GetRemainingSize() {
     return code_cache_size - static_cast<std::size_t>(code.offset());
 }
 
-EmittedBlockInfo AddressSpace::Emit(IR::Block block) {
+CodePtr AddressSpace::Emit(IR::Block& block) {
     if (GetRemainingSize() < 1024 * 1024) {
         ClearCache();
+    }
+    if (!emit_config) {
+        emit_config.emplace(GetEmitConfig());
     }
 
     UnprotectCodeMemory();
 
-    EmittedBlockInfo block_info = EmitArm64(code, std::move(block), GetEmitConfig(), fastmem_manager);
+    EmitArm64(code, block, *emit_config, fastmem_manager, emitted);
 
-    ASSERT(block_entries.insert({block.Location(), block_info.entry_point}).second);
-    ASSERT(reverse_block_entries.insert({block_info.entry_point, block.Location()}).second);
-    ASSERT(block_infos.insert({block_info.entry_point, block_info}).second);
+    const CodePtr entry_point = emitted.entry_point;
+    const u32 entry = static_cast<u32>(entry_point - CodeAt(0));
+    {
+        TargetRecord& target = targets[block.Location()];
+        ASSERT(target.entry == none);
+        target.entry = entry;
+    }
+    blocks.push_back({block.Location(), entry, static_cast<u32>(links.size()), static_cast<u32>(accesses.size())});
+    for (const auto& [code_offset, patch] : emitted.fastmem_patch_info) {
+        accesses.push_back({static_cast<u32>(entry + code_offset), static_cast<u32>(std::bit_cast<CodePtr>(patch.fc.call_pc) - CodeAt(0)),
+                            std::get<1>(patch.marker), patch.recompile});
+    }
 
-    Link(block_info);
-    RelinkForDescriptor(block.Location(), block_info.entry_point);
+    Link(emitted);
+    Relink(targets.find(block.Location())->second, entry_point);
 
-    patched_code.emplace_back(reinterpret_cast<std::uintptr_t>(block_info.entry_point), block_info.size);
+    patched_code.emplace_back(reinterpret_cast<std::uintptr_t>(entry_point), emitted.size);
     SyncPatchedCode();
     ProtectCodeMemory();
 
-    RegisterNewBasicBlock(block, block_info);
+    RegisterNewBasicBlock(block, emitted);
+    CountTotals();
     SetCompilePhase(CompilePhase::Registration);
     if (PerfMapActive())
-        PerfMapRegister(block_info.entry_point, block_info.entry_point + block_info.size, FriendlyName(block.Location()));
+        PerfMapRegister(entry_point, entry_point + emitted.size, FriendlyName(block.Location()));
 
-    return block_info;
+    return entry_point;
 }
 
 // Venture: makes written code visible to instruction fetch, all of it with one
@@ -360,7 +408,7 @@ void AddressSpace::SyncPatchedCode() {
     patched_code.clear();
 }
 
-void AddressSpace::Link(EmittedBlockInfo& block_info) {
+void AddressSpace::Link(const EmittedBlockInfo& block_info) {
     using namespace oaknut;
     using namespace oaknut::util;
 
@@ -536,91 +584,77 @@ void AddressSpace::Link(EmittedBlockInfo& block_info) {
         }
     }
 
-    for (auto [target_descriptor, list] : block_info.block_relocations) {
-        block_references[target_descriptor].insert(block_info.entry_point);
-        LinkBlockLinks(block_info.entry_point, Get(target_descriptor), list);
+    const u32 entry = static_cast<u32>(block_info.entry_point - CodeAt(0));
+    for (const auto& relocation : block_info.block_relocations) {
+        TargetRecord& target = targets[relocation.target];
+        links.push_back({static_cast<u32>(entry + relocation.code_offset),
+                         relocation.unlinked_offset ? static_cast<u32>(entry + relocation.unlinked_offset) : 0,
+                         target.links, relocation.type});
+        target.links = static_cast<u32>(links.size() - 1);
+        PatchLink(links.back(), CodeAt(target.entry));
     }
 }
 
-void AddressSpace::LinkBlockLinks(const CodePtr entry_point, const CodePtr target_ptr, const std::vector<BlockRelocation>& block_relocations_list) {
+void AddressSpace::PatchLink(const LinkRecord& link, CodePtr target_ptr) {
     using namespace oaknut;
     using namespace oaknut::util;
 
-    for (auto [ptr_offset, type, unlinked_offset] : block_relocations_list) {
-        CodeGenerator c{mem.ptr(), mem.ptr()};
-        c.set_xptr(reinterpret_cast<u32*>(entry_point + ptr_offset));
+    CodeGenerator c{mem.ptr(), mem.ptr()};
+    c.set_xptr(reinterpret_cast<u32*>(CodeAt(link.code)));
 
-        switch (type) {
-        case BlockRelocationType::Branch:
-            if (target_ptr) {
-                c.B((void*)target_ptr);
-            } else if (unlinked_offset) {
-                c.B((void*)(entry_point + unlinked_offset));
-            } else {
-                c.NOP();
-            }
-            break;
-        case BlockRelocationType::MoveToScratch1:
-            if (target_ptr) {
-                c.ADRL(Xscratch1, (void*)target_ptr);
-            } else {
-                c.ADRL(Xscratch1, prelude_info.return_to_dispatcher);
-            }
-            break;
-        default:
-            UNREACHABLE();
+    switch (link.type) {
+    case BlockRelocationType::Branch:
+        if (target_ptr) {
+            c.B((void*)target_ptr);
+        } else if (link.unlinked) {
+            c.B((void*)CodeAt(link.unlinked));
+        } else {
+            c.NOP();
         }
+        break;
+    case BlockRelocationType::MoveToScratch1:
+        if (target_ptr) {
+            c.ADRL(Xscratch1, (void*)target_ptr);
+        } else {
+            c.ADRL(Xscratch1, prelude_info.return_to_dispatcher);
+        }
+        break;
+    default:
+        UNREACHABLE();
     }
 }
 
-void AddressSpace::RelinkForDescriptor(IR::LocationDescriptor target_descriptor, CodePtr target_ptr) {
-    for (auto code_ptr : block_references[target_descriptor]) {
-        if (auto block_iter = block_infos.find(code_ptr); block_iter != block_infos.end()) {
-            const EmittedBlockInfo& block_info = block_iter->second;
-
-            if (auto relocation_iter = block_info.block_relocations.find(target_descriptor); relocation_iter != block_info.block_relocations.end()) {
-                LinkBlockLinks(block_info.entry_point, target_ptr, relocation_iter->second);
-                // Only the branches changed, not the rest of the block.
-                for (const auto& relocation : relocation_iter->second) {
-                    patched_code.emplace_back(reinterpret_cast<std::uintptr_t>(block_info.entry_point) + relocation.code_offset,
-                                              relocation.type == BlockRelocationType::Branch ? 4 : 8);
-                }
-            }
+void AddressSpace::Relink(TargetRecord& target, CodePtr target_ptr) {
+    for (u32* at = &target.links; *at != none;) {
+        LinkRecord& link = links[*at];
+        if (link.dropped) {
+            *at = link.next;
+            continue;
         }
+        PatchLink(link, target_ptr);
+        // Only the branch changed, not the rest of the block.
+        patched_code.emplace_back(reinterpret_cast<std::uintptr_t>(CodeAt(link.code)), link.type == BlockRelocationType::Branch ? 4 : 8);
+        at = &link.next;
     }
 }
 
 FakeCall AddressSpace::FastmemCallback(u64 host_pc) {
-    {
-        const auto host_ptr = std::bit_cast<CodePtr>(host_pc);
-
-        const auto entry_point = ReverseGetEntryPoint(host_ptr);
-        if (!entry_point) {
-            goto fail;
+    const std::size_t offset = std::bit_cast<CodePtr>(host_pc) - CodeAt(0);
+    if (const std::size_t index = FindBlock(offset); index != blocks.size()) {
+        const std::size_t end = index + 1 == blocks.size() ? accesses.size() : blocks[index + 1].accesses;
+        for (std::size_t i = blocks[index].accesses; i < end; ++i) {
+            const AccessRecord& access = accesses[i];
+            if (access.code != offset) {
+                continue;
+            }
+            const FakeCall fc{.call_pc = std::bit_cast<u64>(CodeAt(access.fallback))};
+            if (access.recompile && fastmem_manager.MarkDoNotFastmem({blocks[index].location, access.marker})) {
+                InvalidateBasicBlocks({blocks[index].location});
+            }
+            return fc;
         }
-
-        const auto block_info = block_infos.find(entry_point);
-        if (block_info == block_infos.end()) {
-            goto fail;
-        }
-
-        const auto patch_entry = block_info->second.fastmem_patch_info.find(host_ptr - entry_point);
-        if (patch_entry == block_info->second.fastmem_patch_info.end()) {
-            goto fail;
-        }
-
-        const auto fc = patch_entry->second.fc;
-
-        if (patch_entry->second.recompile) {
-            const auto marker = patch_entry->second.marker;
-            fastmem_manager.MarkDoNotFastmem(marker);
-            InvalidateBasicBlocks({std::get<0>(marker)});
-        }
-
-        return fc;
     }
 
-fail:
     fmt::print("dynarmic: Segfault happened within JITted code at host_pc = {:016x}\n"
         "Segfault wasn't at a fastmem patch location!\n", host_pc);
     UNREACHABLE();

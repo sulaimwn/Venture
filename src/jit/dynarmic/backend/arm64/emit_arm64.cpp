@@ -290,12 +290,15 @@ static void MarkRematerializableReads(RegAlloc& reg_alloc, IR::Block& block, boo
     }
 }
 
-EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const EmitConfig& conf, FastmemManager& fastmem_manager) {
+void EmitArm64(oaknut::CodeGenerator& code, IR::Block& block, const EmitConfig& conf, FastmemManager& fastmem_manager, EmittedBlockInfo& ebi) {
     if (conf.very_verbose_debugging_output) {
         std::puts(IR::DumpBlock(block).c_str());
     }
 
-    EmittedBlockInfo ebi;
+    ebi.relocations.clear();
+    ebi.block_relocations.clear();
+    ebi.fastmem_patch_info.clear();
+    ebi.dependent_ranges.clear();
 
     FpsrManager fpsr_manager{code, conf.state_fpsr_offset};
     RegAlloc reg_alloc{code, fpsr_manager, conf.a64_register_cache ? GPR_ORDER_A64_REGISTER_CACHE : GPR_ORDER, FPR_ORDER};
@@ -466,7 +469,6 @@ EmittedBlockInfo EmitArm64(oaknut::CodeGenerator& code, IR::Block block, const E
     stats.Add(Backend::CodeStats::Chunk::Deferred, deferred_start, code.xptr<CodePtr>());
 
     ebi.size = code.xptr<CodePtr>() - ebi.entry_point;
-    return ebi;
 }
 
 void EmitRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, LinkTarget link_target) {
@@ -475,7 +477,7 @@ void EmitRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, LinkTarget li
 }
 
 void EmitBlockLinkRelocation(oaknut::CodeGenerator& code, EmitContext& ctx, const IR::LocationDescriptor& descriptor, BlockRelocationType type) {
-    ctx.ebi.block_relocations[descriptor].emplace_back(BlockRelocation{code.xptr<CodePtr>() - ctx.ebi.entry_point, type});
+    ctx.ebi.block_relocations.emplace_back(BlockRelocation{descriptor, code.xptr<CodePtr>() - ctx.ebi.entry_point, type});
     switch (type) {
     case BlockRelocationType::Branch:
         code.NOP();

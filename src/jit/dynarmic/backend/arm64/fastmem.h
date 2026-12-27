@@ -53,8 +53,9 @@ public:
         return do_not_fastmem.count(marker) == 0;
     }
 
-    void MarkDoNotFastmem(DoNotFastmemMarker marker) {
-        do_not_fastmem.insert(marker);
+    // Venture: whether the marker is new. Code compiled since it was first set is without that access already.
+    bool MarkDoNotFastmem(DoNotFastmemMarker marker) {
+        return do_not_fastmem.insert(marker).second;
     }
 
 private:
