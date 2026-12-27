@@ -23,11 +23,13 @@ struct ProcessConfig {
   std::string abi = "arm64-v8a";   // "armeabi-v7a" selects an A32 process
   GuestIsa isa() const { return abi == "armeabi-v7a" ? GuestIsa::a32 : GuestIsa::a64; }
   int sdk_level = 32;           // reported ro.build.version.sdk (Quest 3: Android 12L / API 32)
+  int target_sdk = 0;           // the game's targetSdkVersion, by which bionic kept older rules; 0: not known
 
   // Host locations.
   std::filesystem::path apk;           // downloaded base APK
   std::filesystem::path obb_dir;       // directory containing main.*.obb / patch.*.obb
   std::filesystem::path outside_dir;   // on a device: what stands for the package's own folders in shared storage, or empty
+  bool leads_unreal = false;           // ... and for Unreal's UE4Game and UnrealGame there
   // The install's expansion and asset files Venture publishes in obb_dir: read-only to the
   // game, which may create its own files beside them as on Android.
   std::vector<std::string> expansion_files;

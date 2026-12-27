@@ -1,5 +1,6 @@
 #include "vfs.h"
 #include "abi32.h"
+#include "core/process.h"
 #include "core/thread_api.h"
 #include "platform/thread_priority.h"
 #include <algorithm>
@@ -44,7 +45,9 @@ int mutex_acquire(std::uint32_t* m, std::int64_t end, bool attempt, bool deliver
   bool contended = false;
   const auto me = owner();
   for (;;) {
-    if (value == 0xffff || (value & type_mask) == type_mask) return err::einval;
+    // Destroyed: bionic's answer to programs made before Android 9, which it does not end for it.
+    if (value == 0xffff) return err::ebusy;
+    if ((value & type_mask) == type_mask) return err::einval;
     if (!(value & 3)) {
       auto next = (value & attr_mask) | me | (contended ? 2u : 1u);
       if (state.compare_exchange_weak(value, next, std::memory_order_acquire)) return 0;
@@ -262,7 +265,7 @@ int sem_post(std::uint32_t* s) {
     while (!atom(*s).compare_exchange_weak(value, value + 1, std::memory_order_release));
   futex_wake(h2g(s), 1, sync_census::WakeSource::semaphore); return 0;
 }
-int sem_acquire(std::uint32_t* s, bool attempt, std::int64_t end = -1) {
+int sem_acquire(std::uint32_t* s, bool attempt, std::int64_t end = -1, bool through_signals = false) {
   for (;;) {
     auto value = atom(*s).load(std::memory_order_relaxed);
     if (value) {
@@ -271,10 +274,15 @@ int sem_acquire(std::uint32_t* s, bool attempt, std::int64_t end = -1) {
     }
     if (attempt) return failure(err::eagain);
     int r = wait(*s, 0, end);
+    if (r == -err::eintr && through_signals) continue;
     if (r == -err::eintr || r == -err::etimedout) return static_cast<int>(result(r));
   }
 }
-int sem_wait(std::uint32_t* s) { return sem_acquire(s, false); }
+int sem_wait(std::uint32_t* s) {
+  // For programs made before Android 7 bionic's went on waiting after a signal, and they do not look at its answer.
+  const auto target = process_config().target_sdk;
+  return sem_acquire(s, false, -1, target && target < 24);
+}
 int sem_try(std::uint32_t* s) { return sem_acquire(s, true); }
 int sem_clock(std::uint32_t* s, int c, const Timespec* t) {
   std::int64_t end; int r = deadline32(t, c, &end); return r ? failure(r) : sem_acquire(s, false, end);

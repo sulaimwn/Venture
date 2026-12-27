@@ -69,6 +69,8 @@ constexpr std::uint64_t guest_memory = 2048ull << 20, guest_heap_size = 1024ull 
 
 struct Environment {
   std::string package, apk, libraries, data, cache, outside;
+  bool leads_unreal;  // the app keeps Unreal's shared folders in outside/files
+  int target_sdk;     // the game's targetSdkVersion, 0 when the app does not say
 };
 std::string text(JNIEnv* env, jobjectArray array, jsize index) {
   auto string = static_cast<jstring>(env->GetObjectArrayElement(array, index));
@@ -90,8 +92,10 @@ Environment environment(JNIEnv* env, jclass helper) {
   check(env, "NativeLoader.environment");
   auto values = static_cast<jobjectArray>(env->CallStaticObjectMethod(helper, method));
   check(env, "NativeLoader.environment()");
+  // Later versions of the app say more.
+  const auto later = [&](jsize index) { return env->GetArrayLength(values) > index ? text(env, values, index) : std::string(); };
   Environment out{text(env, values, 0), text(env, values, 1), text(env, values, 2), text(env, values, 3), text(env, values, 4),
-                  env->GetArrayLength(values) > 5 ? text(env, values, 5) : ""};
+                  later(5), later(6) == "1", std::atoi(later(7).c_str())};
   env->DeleteLocalRef(values);
   return out;
 }
@@ -137,6 +141,8 @@ void start(JavaVM* vm, JNIEnv* env, jobject game_loader) {
   config.data_dir = device.data;
   config.guest_cache_dir = device.cache;
   config.outside_dir = device.outside;
+  config.leads_unreal = device.leads_unreal;
+  config.target_sdk = device.target_sdk;
   // The translator's own files: extracted libraries, by the APK they came from.
   struct stat apk{};
   if (stat(device.apk.c_str(), &apk)) throw std::runtime_error("cannot read " + device.apk);

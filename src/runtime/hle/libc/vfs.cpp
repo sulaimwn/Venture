@@ -166,10 +166,12 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
   // the usual guest mount permissions and canonical containment still apply.
   const auto alias = host_path_to_guest(path);
   if (alias) path = *alias;
-  // Linux treats backslash as an ordinary byte. Reject it instead of allowing Win32
-  // separators. Colons and the other characters NTFS forbids are stored escaped
+  auto& c = process_config();
+  // Linux treats backslash as an ordinary byte, and so does a device: Unity games
+  // made on Windows save to "<folder>\\save.dat". On a PC reject it instead of allowing
+  // Win32 separators. Colons and the other characters NTFS forbids are stored escaped
   // (paths::host_name), so they never form drive roots or alternate data streams.
-  if (path.find('\\') != path.npos) return -err::einval;
+  if (!c.on_device() && path.find('\\') != path.npos) return -err::einval;
   std::string full(path);
   if (full[0] != '/') {
     std::string base;
@@ -198,7 +200,7 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
       continue;
     }
     // Avoid Windows trimming which would make '.. ' escape the root.
-    if (part.back() == '.' || part.back() == ' ') return -err::einval;
+    if (!c.on_device() && (part.back() == '.' || part.back() == ' ')) return -err::einval;
     parts.push_back(std::move(part));
   }
   *out = {};
@@ -215,7 +217,6 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
   if (auto* thread = GuestThread::current()) alias_proc("/proc/thread-self", "/proc/self/task/" + std::to_string(thread->tid()));
   // Android's /etc is a link to /system/etc (Unity reads /etc/fonts.xml).
   if (below(p, "/etc")) p = "/system" + p;
-  auto& c = process_config();
   if (proc_directory(p, nullptr))
     out->device = 5;
   else if (p == "/dev/null")
@@ -285,14 +286,15 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
     out->readonly = true;
     return true;
   };
-  if (p.ends_with(openssl_ca_file_suffix) && !c.guest_cache_dir.empty()) {
+  if (!c.on_device() && p.ends_with(openssl_ca_file_suffix) && !c.guest_cache_dir.empty()) {
     out->root = c.guest_cache_dir;
     out->host = c.guest_cache_dir / "venture-ca-bundle.pem";
     out->readonly = true;
     mapped = true;
   }
-  if (!mapped) mapped = map_ca_directory(android_ca_directory, false) ||
-                        map_ca_directory(openssl_ca_directory_suffix, true);
+  // A device has certificates of its own in android_ca_directory.
+  if (!mapped && !c.on_device()) mapped = map_ca_directory(android_ca_directory, false) ||
+                                          map_ca_directory(openssl_ca_directory_suffix, true);
   // A folder the person picked, mounted as a removable volume (/storage/<id>).
   for (const auto& [host, guest] : *document_roots::snapshot())
     if (!mapped) mapped = map(guest, host, false);
@@ -308,6 +310,10 @@ int resolve_path(std::string_view path, int dirfd, MappedPath* out) {
     for (const char* storage : {"/sdcard", "/mnt/sdcard", "/storage/self/primary", "/storage/emulated/0"}) {
       const auto own = [&](const char* kind) { return storage + std::string("/Android/") + kind + "/" + c.package; };
       if (!mapped) mapped = map(own("obb"), c.outside_dir / "obb", false) || map(own("media"), c.outside_dir / "media", false) || map(own("data"), c.outside_dir, false);
+      // Unreal's shared folders, which an app may not make any more: the app says when the game has its own instead.
+      if (c.leads_unreal)
+        for (const char* folder : {"UE4Game", "UnrealGame"})
+          if (!mapped) mapped = map(std::string(storage) + "/" + folder, c.outside_dir / "files" / folder, false);
     }
     for (const char* inside : {"/data/data/", "/data/user/0/"})
       if (!mapped) mapped = map(inside + c.package + "/lib", c.native_lib_dir, true) || map(inside + c.package, c.data_dir, false);

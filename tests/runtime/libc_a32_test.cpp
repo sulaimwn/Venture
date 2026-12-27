@@ -6,6 +6,7 @@
 #include "hle/libc/libc_parts.h"
 #include "core/linker.h"
 #include "core/process.h"
+#include "core/signals.h"
 #include "core/syscall.h"
 #include "core/a32_unwind.h"
 #include "cpu/state.h"
@@ -299,6 +300,38 @@ std::uint32_t call(HleLibrary& lib, const char* name, std::initializer_list<std:
   return static_cast<std::uint32_t>(cpu.x(0));
 }
 }
+TEST_CASE("A32 paths on a device follow Android's rules, not those of Windows") {
+  struct Restore {
+    ProcessConfig saved = process_config();
+    ~Restore() { process_config() = saved; }
+  } restore;
+  auto& config = process_config();
+  const auto resolve = [](std::string_view path) {
+    hle::libc::MappedPath out;
+    const auto error = hle::libc::resolve_path(path, hle::libc::at_cwd, &out);
+    return error ? std::to_string(error) : out.host.generic_string();
+  };
+  CHECK(resolve("/data/a\\b") == std::to_string(-err::kEINVAL));
+  const auto folder = std::filesystem::temp_directory_path() / "venture-paths-test";
+  config.package = "com.example.game";
+  config.device_lib_dir = "/data/app/game/lib/arm64";
+  config.data_dir = folder / "data", config.guest_cache_dir = folder / "cache", config.outside_dir = folder / "outside";
+  config.native_lib_dir = folder / "lib";
+  const auto data = config.data_dir.string(), outside = config.outside_dir.string();
+  // Unity games made on Windows: Application.persistentDataPath + "\\save.dat".
+  CHECK(resolve("/storage/emulated/0/Android/data/com.example.game/files\\save.dat") == outside + "/files\\save.dat");
+  CHECK(resolve(data + "/a. /b./c ") == data + "/a. /b./c ");
+  CHECK(resolve("/data/data/com.example.game/files/x.") == data + "/files/x.");
+  CHECK(resolve(data + "/../../../etc/passwd") != data + "/../../../etc/passwd");
+  // The device's certificates are its own.
+  CHECK(resolve("/system/etc/security/cacerts/one.0") == "/system/etc/security/cacerts/one.0");
+  // Unreal's shared folder is led only when the app says so.
+  CHECK(resolve("/sdcard/UE4Game/Shooter/Saved/a.sav") == "/sdcard/UE4Game/Shooter/Saved/a.sav");
+  config.leads_unreal = true;
+  CHECK(resolve("/storage/emulated/0/UE4Game/Shooter/Saved/a.sav") == outside + "/files/UE4Game/Shooter/Saved/a.sav");
+  CHECK(resolve("/sdcard/UnrealGame/b") == outside + "/files/UnrealGame/b");
+  CHECK(resolve("/storage/emulated/0/UE4Gamer/b") == "/storage/emulated/0/UE4Gamer/b");
+}
 TEST_CASE("A32 pthread wire sizes, static types and live owner indices") {
   test::LowMemory32 memory;
   auto p = h2g32(memory.at<void>());
@@ -340,6 +373,59 @@ TEST_CASE("A32 pthread wire sizes, static types and live owner indices") {
   CHECK(call("pthread_rwlock_unlock", {p}) == 0);
   CHECK(call("pthread_rwlock_unlock", {p}) == 0);
   CHECK(words[10] == 0xdeadbeef);
+}
+TEST_CASE("A32 destroyed mutexes and threads that are gone give errors, as bionic gave programs made for older Androids") {
+  test::LowMemory32 memory;
+  auto* words = memory.at<std::uint32_t>();
+  const auto p = h2g32(words);
+  CHECK(call("pthread_mutex_init", {p, 0}) == 0);
+  CHECK(call("pthread_mutex_destroy", {p}) == 0);
+  for (const auto* name : {"pthread_mutex_destroy", "pthread_mutex_lock", "pthread_mutex_trylock"})
+    CHECK_MESSAGE(call(name, {p}) == err::kEBUSY, name);
+  CHECK(call("pthread_mutex_init", {p, 0}) == 0);
+  CHECK(call("pthread_mutex_lock", {p}) == 0);
+  CHECK(call("pthread_mutex_destroy", {p}) == err::kEBUSY);
+  CHECK(call("pthread_mutex_unlock", {p}) == 0);
+  constexpr std::uint32_t nobody = 0x12345678;
+  CHECK(call("pthread_join", {nobody, 0}) == err::kESRCH);
+  CHECK(call("pthread_detach", {nobody}) == err::kESRCH);
+  CHECK(call("pthread_kill", {nobody, 0}) == err::kESRCH);
+  CHECK(call("pthread_getname_np", {nobody, p, 16}) == err::kESRCH);
+  CHECK(call("pthread_setname_np", {nobody, p}) == err::kESRCH);
+  CHECK(call("pthread_getschedparam", {nobody, p, p + 4}) == err::kESRCH);
+}
+TEST_CASE("A32 sem_wait goes on after a signal for programs made before Android 7 alone") {
+  struct Restore {
+    int target = process_config().target_sdk;
+    ~Restore() { process_config().target_sdk = target; }
+  } restore;
+  test::LowMemory32 memory, code(false, true);
+  *code.at<std::uint32_t>() = 0xe12fff1e;  // bx lr
+  signals::Action action{code.address, 0, 0}, previous;
+  REQUIRE(signals::set_action(12, &action, &previous) == 0);
+  const auto p = h2g32(memory.at<std::uint32_t>());
+  for (const int target : {0, 23, 24}) {
+    CAPTURE(target);
+    process_config().target_sdk = target;
+    REQUIRE(call("sem_init", {p, 0, 0}) == 0);
+    constexpr std::uint32_t waiting = 77;
+    std::atomic<std::int32_t> id{0};
+    std::atomic<std::uint32_t> result{waiting};
+    std::thread waiter([&] {
+      id = GuestThread::adopt_current().tid();
+      result = call("sem_wait", {p});
+    });
+    while (!id) std::this_thread::yield();
+    for (int i = 0; i < 20 && result == waiting; ++i) {
+      signals::send_to_thread(id, {.signo = 12});
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    if (target == 23) CHECK(result == waiting);
+    CHECK(call("sem_post", {p}) == 0);
+    waiter.join();
+    CHECK(result == (target == 23 ? 0 : UINT32_MAX));
+  }
+  CHECK(signals::set_action(12, &previous, nullptr) == 0);
 }
 TEST_CASE("A32 dlopen gives a library one handle until its last dlclose") {
   static HleLibrary dl("libdl.so");
