@@ -3,6 +3,8 @@
 // the answers. Built with the NDK for armeabi-v7a as the library of a
 // NativeActivity, and opened in an app that has the translator. Its last line
 // in the log says how it went. start.cpp runs what needs no Android.
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/trace.h>
@@ -374,6 +376,32 @@ void headset() {
   }
 }
 
+// When a frame was drawn and shown: phones announce it, and Unity 2020 asks. The answers are tests/device.cpp's.
+void frame_times() {
+  auto* const library = dlopen("libEGL.so", RTLD_NOW);
+  CHECK(library);
+  const auto get = [&](const char* name, auto* type) { return reinterpret_cast<decltype(type)>(dlsym(library, name)); };
+  const auto display = get("eglGetDisplay", static_cast<EGLDisplay (*)(void*)>(nullptr))(nullptr);
+  const auto surface = get("eglCreatePbufferSurface", static_cast<EGLSurface (*)(EGLDisplay, void*, void*)>(nullptr))(display, nullptr, nullptr);
+  const auto text = get("eglQueryString", static_cast<const char* (*)(EGLDisplay, EGLint)>(nullptr));
+  CHECK(!strcmp(text(display, EGL_EXTENSIONS), "EGL_KHR_image EGL_ANDROID_get_frame_timestamps ") && !strcmp(text(display, EGL_VERSION), "1.5"));
+  const auto address = get("eglGetProcAddress", static_cast<void* (*)(const char*)>(nullptr));
+  const auto supported = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSUPPORTEDANDROIDPROC>(address("eglGetFrameTimestampSupportedANDROID"));
+  const auto next = reinterpret_cast<PFNEGLGETNEXTFRAMEIDANDROIDPROC>(address("eglGetNextFrameIdANDROID"));
+  const auto times = reinterpret_cast<PFNEGLGETFRAMETIMESTAMPSANDROIDPROC>(address("eglGetFrameTimestampsANDROID"));
+  CHECK(supported && next && times && address("eglSwapBuffersWithDamageKHR") && address("eglCreateSync"));
+  if (!supported || !next || !times) return;
+  CHECK(supported(display, surface, EGL_RENDERING_COMPLETE_TIME_ANDROID) && !supported(display, surface, EGL_DEQUEUE_READY_TIME_ANDROID));
+  EGLuint64KHR frame = 0;
+  CHECK(next(display, surface, &frame) && frame == 0x500000007);
+  const EGLint names[]{EGL_RENDERING_COMPLETE_TIME_ANDROID, EGL_DISPLAY_PRESENT_TIME_ANDROID};
+  EGLnsecsANDROID out[3]{0, 0, 9};
+  CHECK(times(display, surface, frame, 2, names, out) && out[0] == EGLnsecsANDROID(frame * 1000) + names[0] &&
+        out[1] == EGLnsecsANDROID(frame * 1000) + names[1] && out[2] == 9);
+  const auto error = get("eglGetError", static_cast<EGLint (*)()>(nullptr));
+  CHECK(!supported(surface, surface, EGL_RENDERING_COMPLETE_TIME_ANDROID) && error() == EGL_BAD_DISPLAY && error() == EGL_SUCCESS);
+}
+
 // A second of sound, told apart, taken apart and unpacked as Unity does it with a video's.
 std::vector<int16_t> g_sound;
 std::string wave() {
@@ -479,6 +507,6 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("a file of its own functions"), own_file();
   SAY("media"), media(home);
   if (activity->env) SAY("references"), references(activity->env);
-  else SAY("headset"), headset();  // start.cpp's
+  else SAY("headset"), headset(), SAY("frame times"), frame_times();  // start.cpp's
   SAY("%d checks held, %d did not", g_right, g_wrong);
 }

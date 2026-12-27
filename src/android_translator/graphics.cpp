@@ -22,6 +22,7 @@
 #include <vector>
 
 #include "android_translator/host.h"
+#include "android_translator/plain.h"
 #include "common/log.h"
 #include "core/guest_storage.h"
 #include "gfx/a32_handles.h"
@@ -112,9 +113,20 @@ EGLBoolean destroy_surface(EGLDisplay d, EGLSurface surface) {
   if (ok) a32::retire(Handle::surface, surface);
   return ok;
 }
+// Without what has no 32-bit form here: hardware buffers, and fences as Android's own numbers for files.
 const char* query_string(EGLDisplay d, EGLint name) {
   const auto* text = eglQueryString(d, name);
-  return text ? low_string(text) : nullptr;
+  if (!text || name != EGL_EXTENSIONS) return text ? low_string(text) : nullptr;
+  std::string all;
+  for (std::string_view rest(text); !rest.empty();) {
+    const auto end = std::min(rest.find(' '), rest.size());
+    const auto one = rest.substr(0, end);
+    if (!one.empty() && one != "EGL_ANDROID_get_native_client_buffer" && one != "EGL_ANDROID_native_fence_sync" &&
+        one != "EGL_KHR_reusable_sync" && !one.starts_with("EGL_KHR_stream") && !one.starts_with("EGL_KHR_lock_surface"))
+      all.append(one).append(" ");
+    rest.remove_prefix(std::min(end + 1, rest.size()));
+  }
+  return low_string(all);
 }
 template <class F> F egl_extension(const char* name) { return reinterpret_cast<F>(eglGetProcAddress(name)); }
 EGLSyncKHR create_sync(EGLDisplay d, EGLenum type, const EGLint* attributes) {
@@ -156,6 +168,44 @@ EGLBoolean destroy_image(EGLDisplay d, EGLImageKHR image) {
 EGLBoolean presentation_time(EGLDisplay d, EGLSurface surface, EGLnsecsANDROID time) {
   static const auto f = egl_extension<PFNEGLPRESENTATIONTIMEANDROIDPROC>("eglPresentationTimeANDROID");
   return f ? f(d, surface, time) : EGL_FALSE;
+}
+// Android announces these on nearly every phone, and Unity 2020 calls them without a look at what it got.
+struct Place { EGLDisplay display; EGLSurface surface; };
+Place place(a32_host::Address d, a32_host::Address s) { return {a32::decode(Handle::display, d.at), a32::decode(Handle::surface, s.at)}; }
+EGLBoolean timestamp_supported(a32_host::Address d, a32_host::Address s, EGLint name) {
+  static const auto f = egl_extension<PFNEGLGETFRAMETIMESTAMPSUPPORTEDANDROIDPROC>("eglGetFrameTimestampSupportedANDROID");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, name) : EGL_FALSE;
+}
+EGLBoolean timing_supported(a32_host::Address d, a32_host::Address s, EGLint name) {
+  static const auto f = egl_extension<PFNEGLGETCOMPOSITORTIMINGSUPPORTEDANDROIDPROC>("eglGetCompositorTimingSupportedANDROID");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, name) : EGL_FALSE;
+}
+EGLBoolean next_frame(a32_host::Address d, a32_host::Address s, EGLuint64KHR* out) {
+  static const auto f = egl_extension<PFNEGLGETNEXTFRAMEIDANDROIDPROC>("eglGetNextFrameIdANDROID");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, out) : EGL_FALSE;
+}
+EGLBoolean frame_timestamps(a32_host::Address d, a32_host::Address s, EGLuint64KHR frame, EGLint count, const EGLint* names, EGLnsecsANDROID* out) {
+  static const auto f = egl_extension<PFNEGLGETFRAMETIMESTAMPSANDROIDPROC>("eglGetFrameTimestampsANDROID");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, frame, count, names, out) : EGL_FALSE;
+}
+EGLBoolean compositor_timing(a32_host::Address d, a32_host::Address s, EGLint count, const EGLint* names, EGLnsecsANDROID* out) {
+  static const auto f = egl_extension<PFNEGLGETCOMPOSITORTIMINGANDROIDPROC>("eglGetCompositorTimingANDROID");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, count, names, out) : EGL_FALSE;
+}
+EGLBoolean swap_with_damage(a32_host::Address d, a32_host::Address s, const EGLint* rects, EGLint count) {
+  static const auto f = egl_extension<PFNEGLSWAPBUFFERSWITHDAMAGEKHRPROC>("eglSwapBuffersWithDamageKHR");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, rects, count) : eglSwapBuffers(at.display, at.surface);
+}
+EGLBoolean damage_region(a32_host::Address d, a32_host::Address s, EGLint* rects, EGLint count) {
+  static const auto f = egl_extension<PFNEGLSETDAMAGEREGIONKHRPROC>("eglSetDamageRegionKHR");
+  const auto at = place(d, s);
+  return f ? f(at.display, at.surface, rects, count) : EGL_FALSE;
 }
 GuestAddr get_proc_address(const char* name) { return name ? guest_proc_address(name) : 0; }
 
@@ -452,6 +502,15 @@ template <auto F> hle::Handler egl() {
     a32::invoke(F, ctx);
   };
 }
+// The same for functions that core/generated/a32_graphics.cpp does not describe.
+template <auto F> void later_egl(CallContext& ctx) {
+  egl_error = EGL_SUCCESS;
+  try {
+    a32_host::Plain<F>::call(ctx);
+  } catch (const a32::BadHandle& e) {
+    a32::invalid_handle(ctx, e.kind);
+  }
+}
 }  // namespace
 
 GuestAddr guest_proc_address(std::string_view name) {
@@ -513,7 +572,28 @@ void register_graphics() {
   EGL(eglCreateImageKHR, create_image);
   EGL(eglDestroyImageKHR, destroy_image);
   EGL(eglPresentationTimeANDROID, presentation_time);
+  EGL(eglBindTexImage, eglBindTexImage);
+  EGL(eglReleaseTexImage, eglReleaseTexImage);
+  // EGL 1.5's: a 32-bit EGLAttrib is an EGLint.
+  EGL(eglCreateSync, create_sync);
+  EGL(eglDestroySync, destroy_sync);
+  EGL(eglClientWaitSync, client_wait_sync);
+  EGL(eglWaitSync, wait_sync);
+  EGL(eglGetSyncAttrib, sync_attribute);
+  EGL(eglCreateImage, create_image);
+  EGL(eglDestroyImage, destroy_image);
 #undef EGL
+  for (const auto& [name, handler] : {Function{"eglGetFrameTimestampSupportedANDROID", later_egl<&timestamp_supported>},
+                                      Function{"eglGetFrameTimestampsANDROID", later_egl<&frame_timestamps>},
+                                      Function{"eglGetNextFrameIdANDROID", later_egl<&next_frame>},
+                                      Function{"eglGetCompositorTimingSupportedANDROID", later_egl<&timing_supported>},
+                                      Function{"eglGetCompositorTimingANDROID", later_egl<&compositor_timing>},
+                                      Function{"eglSwapBuffersWithDamageKHR", later_egl<&swap_with_damage>},
+                                      Function{"eglSwapBuffersWithDamageEXT", later_egl<&swap_with_damage>},
+                                      Function{"eglSetDamageRegionKHR", later_egl<&damage_region>}}) {
+    hle::a32::register_plain(kEgl, name, handler);
+    egl_library->add_function(name, hle::make_thunk(kEgl, name, handler));
+  }
 
   auto gles = std::make_shared<HleLibrary>(kGles, std::vector<std::string>{"libGLESv3.so"});
 #define ADAPT(name, function) hle::a32::register_adapter(kGles, #name, gfx::a32::wrap<&function>())

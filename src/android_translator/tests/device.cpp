@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A device for the start tests, which run without Android: what the test game
-// (guest.cpp) uses of libmediandk.so and of the app's libvrapi.so. The linker
-// sends the translator's dlopen and dlsym here. Buffers and texts lie above
+// (guest.cpp) uses of libmediandk.so, of libEGL.so and of the app's libvrapi.so.
+// The linker sends the translator's dlopen and dlsym here. Buffers and texts lie above
 // 4 GiB, as on a phone, and a game's own file is read from another thread, as
 // Android does.
+#define EGL_EGLEXT_PROTOTYPES
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
 #include <dlfcn.h>
 #include <media/NdkMediaCodec.h>
 #include <media/NdkMediaDataSource.h>
@@ -261,9 +264,30 @@ const std::map<std::string_view, void*>& headset() {
 #undef ONE
   return all;
 }
+
+// --- libEGL.so ----------------------------------------------------------------------------
+bool ours(EGLDisplay d, EGLSurface s) { return d == thing<void>(10) && s == thing<void>(11); }
+EGLBoolean next_frame(EGLDisplay d, EGLSurface s, EGLuint64KHR* out) { return *out = 0x500000007, ours(d, s); }
+EGLBoolean timestamp_supported(EGLDisplay d, EGLSurface s, EGLint name) { return ours(d, s) && name == EGL_RENDERING_COMPLETE_TIME_ANDROID; }
+EGLBoolean timestamps(EGLDisplay d, EGLSurface s, EGLuint64KHR frame, EGLint count, const EGLint* names, EGLnsecsANDROID* out) {
+  for (EGLint i = 0; i < count; ++i) out[i] = EGLnsecsANDROID(frame * 1000) + names[i];
+  return ours(d, s);
+}
 }  // namespace
 
 extern "C" {
+EGLDisplay eglGetDisplay(EGLNativeDisplayType) { return thing<void>(10); }
+EGLSurface eglCreatePbufferSurface(EGLDisplay, EGLConfig, const EGLint*) { return thing<void>(11); }
+EGLint eglGetError() { return EGL_SUCCESS; }
+const char* eglQueryString(EGLDisplay, EGLint name) {
+  return name == EGL_EXTENSIONS ? "EGL_KHR_image EGL_ANDROID_get_frame_timestamps EGL_ANDROID_native_fence_sync EGL_KHR_stream_attrib" : "1.5";
+}
+__eglMustCastToProperFunctionPointerType eglGetProcAddress(const char* name) {
+  const std::string_view asked = name;
+  const auto is = [](auto* function) { return reinterpret_cast<__eglMustCastToProperFunctionPointerType>(function); };
+  return asked == "eglGetNextFrameIdANDROID" ? is(next_frame) : asked == "eglGetFrameTimestampSupportedANDROID" ? is(timestamp_supported) :
+         asked == "eglGetFrameTimestampsANDROID" ? is(timestamps) : nullptr;
+}
 void* __real_dlopen(const char*, int);
 void* __real_dlsym(void*, const char*);
 void* __wrap_dlopen(const char* name, int flags) {

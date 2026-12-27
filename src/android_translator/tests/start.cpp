@@ -126,7 +126,9 @@ int main(int argc, char** argv) try {
                            "_Z17vrapi_GetHandPoseP9ovrMobilejdP18ovrHandPoseHeader_", "_Z17vrapi_HandGetPoseP9ovrMobilejdP18ovrHandPoseHeader_"})
     find("libvrapi.so", name);
   for (const auto* name : {"xrCreateInstance", "xrGetInstanceProcAddr", "xrEndFrame", "xrCreateSwapchainAndroidSurfaceKHR"}) find("libopenxr_loader.so", name);
-  for (const auto* name : {"eglGetDisplay", "eglSwapBuffers"}) find("libEGL.so", name);
+  for (const auto* name : {"eglGetDisplay", "eglSwapBuffers", "eglCreateSync", "eglSwapBuffersWithDamageKHR", "eglGetNextFrameIdANDROID",
+                           "eglGetFrameTimestampSupportedANDROID", "eglGetFrameTimestampsANDROID"})
+    find("libEGL.so", name);
   // Unreal asks eglGetProcAddress for these and calls them without looking.
   for (const auto* name : {"eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR", "eglPresentationTimeANDROID"})
     if (!gfx::guest_proc_address(name)) ++missing, std::cout << "eglGetProcAddress does not find " << name << '\n';
