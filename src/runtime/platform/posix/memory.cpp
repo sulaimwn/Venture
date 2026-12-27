@@ -396,6 +396,13 @@ bool read_memory(GuestAddr address, void* out, std::size_t size) {
 }
 bool write_memory(GuestAddr address, const void* data, std::size_t size) {
   if (address + size < address) return false;
+#if VENTURE_POSIX_GUARDED
+  // As read_memory: what a 32-bit game's calls return through pointers is stored here.
+  if (guarded_access_ready()) {
+    NativeMemoryFault fault;
+    return native_copy(address, h2g(data), size, fault);
+  }
+#endif
   iovec local{const_cast<void*>(data), size}, remote{g2h(address), size};
   return process_vm_writev(getpid(), &local, 1, &remote, 1, 0) == static_cast<ssize_t>(size);
 }
