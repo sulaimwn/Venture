@@ -870,42 +870,64 @@ int scanf_fn(const char* fmt, VarArgs a) { return scan(standard[0], fmt, a); }
 int vscanf_fn(const char* fmt, VaList a) { return scan(standard[0], fmt, a); }
 class FunFile final : public File {
  public:
-  FunFile(GuestAddr cookie, GuestAddr read, GuestAddr write, GuestAddr seek, GuestAddr close)
-      : cookie_(cookie), read_(read), write_(write), seek_(seek), close_(close) {}
+  // wide: the seek callback is funopen64's, with 64 bits in 32-bit code as well.
+  FunFile(GuestAddr cookie, GuestAddr read, GuestAddr write, GuestAddr seek, GuestAddr close, bool wide)
+      : cookie_(cookie), read_(read), write_(write), seek_(seek), close_(close), wide_(wide) {}
   ~FunFile() override {
     if (close_ && GuestThread::current()) GuestThread::current()->call(close_, {cookie_});
   }
-  std::int64_t read(void* p, std::uint64_t n) override {
-    if (!read_) return -err::ebadf;
-    auto r = static_cast<std::int32_t>(GuestThread::current()->call(
-        read_, {cookie_, h2g(p), std::min<std::uint64_t>(n, INT_MAX)}));
-    return r < 0 ? -std::max(1, *GuestThread::current()->errno_location()) : r;
-  }
-  std::int64_t write(const void* p, std::uint64_t n) override {
-    if (!write_) return -err::ebadf;
-    auto r = static_cast<std::int32_t>(GuestThread::current()->call(
-        write_, {cookie_, h2g(p), std::min<std::uint64_t>(n, INT_MAX)}));
-    return r < 0 ? -std::max(1, *GuestThread::current()->errno_location()) : r;
-  }
+  std::int64_t read(void* p, std::uint64_t n) override { return transfer(read_, p, n, true); }
+  std::int64_t write(const void* p, std::uint64_t n) override { return transfer(write_, const_cast<void*>(p), n, false); }
   std::int64_t seek(std::int64_t off, int whence) override {
     if (!seek_) return -err::espipe;
-    auto r = static_cast<std::int64_t>(GuestThread::current()->call(
-        seek_, {cookie_, static_cast<std::uint64_t>(off), static_cast<unsigned>(whence)}));
-    return r < 0 ? -std::max(1, *GuestThread::current()->errno_location()) : r;
+    auto& thread = *GuestThread::current();
+    std::int64_t r;
+    if (process_config().isa() == GuestIsa::a32) {
+      a32::CallBuilder32 arguments;
+      arguments.pointer(cookie_);
+      if (wide_) arguments.value(off);
+      else arguments.value(static_cast<std::int32_t>(off));
+      const auto out = thread.call32(seek_, arguments.value(static_cast<std::int32_t>(whence)));
+      r = wide_ ? out.i64() : out.i32();
+    } else
+      r = static_cast<std::int64_t>(thread.call(seek_, {cookie_, static_cast<std::uint64_t>(off), static_cast<unsigned>(whence)}));
+    return r < 0 ? -std::max(1, *thread.errno_location()) : r;
   }
   int sync() override { return 0; }
 
  private:
+  std::int64_t transfer(GuestAddr function, void* p, std::uint64_t n, bool in) {
+    if (!function) return -err::ebadf;
+    n = std::min<std::uint64_t>(n, INT_MAX);
+    // 32-bit code does not reach what a stream reads for itself (a letter, a line).
+    std::unique_ptr<void, void (*)(void*)> stage(nullptr, deallocate);
+    if (process_config().isa() == GuestIsa::a32 && h2g(p) + n > UINT32_MAX) {
+      n = std::min<std::uint64_t>(n, 65536);
+      stage.reset(allocate(n));
+      if (!stage) return -err::enomem;
+      if (!in) std::memcpy(stage.get(), p, n);
+    }
+    auto& thread = *GuestThread::current();
+    auto r = static_cast<std::int32_t>(thread.call(function, {cookie_, h2g(stage ? stage.get() : p), n}));
+    if (r > 0 && in && stage) std::memcpy(p, stage.get(), std::min<std::uint64_t>(r, n));
+    return r < 0 ? -std::max(1, *thread.errno_location()) : r;
+  }
   GuestAddr cookie_, read_, write_, seek_, close_;
+  bool wide_;
 };
-GuestFile* funopen_fn(GuestAddr cookie, GuestAddr read, GuestAddr write, GuestAddr seek,
-                      GuestAddr close) {
+GuestFile* open_functions(GuestAddr cookie, GuestAddr read, GuestAddr write, GuestAddr seek, GuestAddr close, bool wide) {
   if (!read && !write) {
     failure(err::einval);
     return nullptr;
   }
   int flags = read ? (write ? 2 : 0) : 1;
-  return make_stream(-1, flags, std::make_shared<FunFile>(cookie, read, write, seek, close));
+  return make_stream(-1, flags, std::make_shared<FunFile>(cookie, read, write, seek, close, wide));
+}
+GuestFile* funopen_fn(GuestAddr cookie, GuestAddr read, GuestAddr write, GuestAddr seek, GuestAddr close) {
+  return open_functions(cookie, read, write, seek, close, false);
+}
+GuestFile* funopen64_fn(GuestAddr cookie, GuestAddr read, GuestAddr write, GuestAddr seek, GuestAddr close) {
+  return open_functions(cookie, read, write, seek, close, true);
 }
 std::mutex syslog_mutex;
 std::string syslog_ident;
@@ -1108,7 +1130,7 @@ void register_stdio32_adapters() {
   A("rewind", rewind_fn); A("setvbuf", setvbuf_fn); A("setbuf", setbuf_fn); A("setbuffer", setbuffer_fn); A("setlinebuf", setlinebuf_fn);
   A("feof", feof_fn); A("ferror", ferror_fn); A("clearerr", clearerr_fn); A("fileno", fileno_fn);
   A("flockfile", flockfile_fn); A("funlockfile", funlockfile_fn); A("ftrylockfile", ftrylockfile_fn);
-  A("fmemopen", fmemopen_fn); A("tmpfile", tmpfile_fn);
+  A("fmemopen", fmemopen_fn); A("tmpfile", tmpfile_fn); A("funopen", funopen_fn); A("funopen64", funopen64_fn);
   A("getwc", getwc_fn); A("fgetwc", getwc_fn); A("putwc", putwc_fn); A("fputwc", putwc_fn); A("ungetwc", ungetwc_fn);
   A("printf", printf32); A("vprintf", vprintf32);
   A("fprintf", print<a32::VarArgs32>); A("vfprintf", print<a32::VaList32>);
@@ -1216,9 +1238,7 @@ void register_stdio(HleLibrary& lib) {
   B("vscanf", vscanf_fn);
   B("funopen", funopen_fn);
   // bionic/libc/stdio/stdio.cpp: LP64 fpos_t and fpos64_t are both int64_t.
-  // ARM32 needs a separate aligned-pair callback adapter; do not expose the
-  // A64 callback bridge to it.
-  if (!a32) B("funopen64", funopen_fn);
+  B("funopen64", funopen64_fn);
   B("openlog", openlog_fn);
   B("closelog", closelog_fn);
   B("setlogmask", setlogmask_fn);

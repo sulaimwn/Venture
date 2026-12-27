@@ -36,7 +36,7 @@ using hle::CallContext;
 using hle::libc::allocate;
 using hle::libc::deallocate;
 using hle::libc::set_error;
-constexpr int kAgain = 11, kNoChild = 10, kInvalid = 22, kNoTerminal = 25, kNoSuchCall = 38;  // Linux' numbers
+constexpr int kNotAllowed = 1, kAgain = 11, kNoChild = 10, kInvalid = 22, kNoTerminal = 25, kNoSuchCall = 38;  // Linux' numbers
 
 HleLibrary* library(const char* name) { return dynamic_cast<HleLibrary*>(Linker::get().open(name, kRtldNow, nullptr)); }
 std::uint32_t call(CallContext& c, std::uint32_t function, std::initializer_list<std::uint64_t> arguments) {
@@ -216,6 +216,15 @@ const char* folder_of(const char* path) {
   out[rest.size()] = '\0';
   return out;
 }
+
+// An app's files are its own, and stay so.
+int keep_owner(CallContext& c, std::uint32_t owner, std::uint32_t group) {
+  const auto own = ask(c, "getuid", {});
+  const auto kept = [&](std::uint32_t id) { return id == own || id == UINT32_MAX; };
+  return kept(owner) && kept(group) ? 0 : failure(kNotAllowed);
+}
+int change_owner(CallContext& c, Address, std::uint32_t owner, std::uint32_t group) { return keep_owner(c, owner, group); }
+int change_owner_in(CallContext& c, int, Address, std::uint32_t owner, std::uint32_t group, int) { return keep_owner(c, owner, group); }
 
 // --- Memory, words and other small things --------------------------------------------
 void clear(void* out, std::uint32_t size) { if (size) std::memset(out, 0, size); }
@@ -398,6 +407,7 @@ constexpr Function kLibc[]{
     PLAIN("__FD_SET_chk", set_file), PLAIN("__FD_CLR_chk", clear_file), PLAIN("__FD_ISSET_chk", has_file), PLAIN("__cmsg_nxthdr", next_control),
     PLAIN("__recvfrom_chk", receive_from), PLAIN("getifaddrs", list_interfaces), PLAIN("freeifaddrs", free_interfaces),
     PLAIN("nftw", walk_tree), PLAIN("nftw64", walk_tree), PLAIN("scandir", scan_folder), PLAIN("scandir64", scan_folder), PLAIN("dirname", folder_of),
+    PLAIN("chown", change_owner), PLAIN("lchown", change_owner), PLAIN("fchown", change_owner), PLAIN("fchownat", change_owner_in),
     PLAIN("bzero", clear), PLAIN("explicit_bzero", clear), PLAIN("bcopy", copy_to_second), PLAIN("valloc", whole_pages), PLAIN("pvalloc", whole_pages),
     PLAIN("getrandom", random_bytes), PLAIN("android_set_abort_message", last_words), {"mallinfo", heap_numbers},
     PLAIN("getitimer", get_timer), PLAIN("setitimer", set_timer), PLAIN("sched_getparam", get_priority), PLAIN("sched_setparam", nothing),

@@ -405,18 +405,23 @@ const Descriptor* descriptor(std::string_view library, std::string_view symbol) 
     for (const auto& entry : entries) if (entry.symbol == symbol) return &entry;
     return nullptr;
   }
-  // Bionic syslog.h and inttypes.h. The NDK generator's pinned header set
-  // misses them; ARM intmax_t is 64-bit and imaxdiv_t returns through memory.
+  // Bionic syslog.h and inttypes.h, and stdio.h's funopen. The NDK generator's
+  // pinned header set misses them; ARM intmax_t is 64-bit and imaxdiv_t returns
+  // through memory.
   if (library == "libc.so") {
     static constexpr Type v{Kind::Void, "void"}, i32{Kind::I32, "int"}, cstr{Kind::Ptr, "const char *", 1},
         i64{Kind::I64, "intmax_t"}, u64{Kind::U64, "uintmax_t"}, end{Kind::OutPtr, "char * *"},
         wstr{Kind::Ptr, "const wchar_t *", 4}, wend{Kind::OutPtr, "wchar_t * *"}, va{Kind::VaList, "va_list"},
         div{Kind::Layout, "imaxdiv_t", 16, 8}, locale{Kind::Handle, "locale_t"};
     static constexpr Type open[]{cstr, i32, i32}, mask[]{i32}, log[]{i32, cstr}, vlog[]{i32, cstr, va},
-        parse[]{cstr, end, i32}, parse_l[]{cstr, end, i32, locale}, wparse[]{wstr, wend, i32}, one[]{i64}, two[]{i64, i64};
+        parse[]{cstr, end, i32}, parse_l[]{cstr, end, i32, locale}, wparse[]{wstr, wend, i32}, one[]{i64}, two[]{i64, i64},
+        functions[]{{Kind::Ptr, "const void *", 0, 4}, {Kind::Callback, "int (* )(void * , char * , int)", 0, 4},
+                    {Kind::Callback, "int (* )(void * , const char * , int)", 0, 4},
+                    {Kind::Callback, "fpos_t (* )(void * , fpos_t, int)", 0, 4}, {Kind::Callback, "int (* )(void * )", 0, 4}};
     static constexpr std::string_view syslog = "bionic syslog.h", inttypes = "bionic inttypes.h";
     static constexpr Descriptor entries[]{
         {"libc.so", "closelog", v, {}, false, syslog},
+        {"libc.so", "funopen", {Kind::Handle, "FILE *", 0, 4}, functions, false, "bionic stdio.h"},
         {"libc.so", "imaxabs", i64, one, false, inttypes},
         {"libc.so", "imaxdiv", div, two, false, inttypes},
         {"libc.so", "openlog", v, open, false, syslog},

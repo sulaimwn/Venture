@@ -33,6 +33,12 @@ Library* caller(CallContext& c) {
 }
 Library* dlopen_fn(CallContext& c, const char* name, int flags) {
   if (!name) return Linker::get().open_main(flags);
+  // AAudio has no 32-bit form here. Oboe takes OpenSL ES where the library is
+  // missing, and calls address 0 where only its functions are.
+  if (process_config().isa() == GuestIsa::a32 && std::string_view(name).ends_with("libaaudio.so")) {
+    local_error() = "dlopen failed: library \"libaaudio.so\" not found";
+    return nullptr;
+  }
   return Linker::get().open(name, flags, caller(c));
 }
 int dlclose_fn(Library* l) { return Linker::get().close(l); }

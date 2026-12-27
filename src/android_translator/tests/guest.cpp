@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <dlfcn.h>
+#include <errno.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <ifaddrs.h>
@@ -20,6 +21,7 @@
 #include <media/NdkMediaExtractor.h>
 #include <poll.h>
 #include <sched.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -241,6 +243,35 @@ void names(const std::string& home) {
   } else CHECK(access("/system/etc/security", F_OK));
 }
 
+// A text that a game keeps in a pack, read through a FILE of its own functions as many ports do it.
+struct Pack { const char* text; int size, at, closed; };
+void own_file() {
+  static Pack pack{"first line\nsecond 42\nend", 24, 0, 0};
+  static const auto read = [](void* from, char* out, int size) {
+    auto& p = *static_cast<Pack*>(from);
+    size = std::min(size, p.size - p.at);
+    memcpy(out, p.text + p.at, size);
+    return p.at += size, size;
+  };
+  static const auto seek = [](auto to, int how) {
+    pack.at = int(how == SEEK_SET ? to : how == SEEK_CUR ? pack.at + to : pack.size + to);
+    return static_cast<decltype(to)>(pack.at);
+  };
+  const auto close = [](void* from) { return static_cast<Pack*>(from)->closed++, 0; };
+  for (const bool wide : {false, true}) {
+    pack.at = 0;
+    FILE* file = wide ? funopen64(&pack, read, nullptr, [](void*, fpos64_t to, int how) -> fpos64_t { return seek(to, how); }, close)
+                     : funopen(&pack, read, nullptr, [](void*, fpos_t to, int how) -> fpos_t { return seek(to, how); }, close);
+    CHECK(file);
+    if (!file) continue;
+    char line[32]{};
+    int number = 0;
+    CHECK(fgets(line, sizeof(line), file) && !strcmp(line, "first line\n") && fscanf(file, "%*s %d", &number) == 1 && number == 42);
+    CHECK(!fseek(file, -3, SEEK_END) && ftell(file) == 21 && fread(line, 1, sizeof(line), file) == 3 && !memcmp(line, "end", 3) && feof(file));
+    CHECK(!fseek(file, 6, SEEK_SET) && fgetc(file) == 'l' && !fclose(file) && pack.closed == 1 + wide);
+  }
+}
+
 // Two databases' connections to one file, as SQLite's journal has them.
 void shared_file(const std::string& home) {
   const auto path = home + "/shared.db-shm";
@@ -258,7 +289,9 @@ void shared_file(const std::string& home) {
     CHECK(__atomic_load_n(reinterpret_cast<int*>(two + 100), __ATOMIC_SEQ_CST) == 7 && !msync(one, 16384, MS_SYNC));
     CHECK(!munmap(one, 16384) && !munmap(two, 16384) && !munmap(written, 16384) && pread(file, text, 5, 0) == 5 && !strcmp(text, "zero"));
   }
+  CHECK(!fchown(file, getuid(), gid_t(-1)) && !chown(path.c_str(), uid_t(-1), getuid()) && fchown(file, 0, 0) == -1 && errno == EPERM);
   close(file), unlink(path.c_str());
+  CHECK(!dlopen("libaaudio.so", RTLD_NOW) && strstr(dlerror(), "libaaudio.so") && !dlerror());  // OpenSL ES instead
   auto* memory = static_cast<char*>(mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0));
   CHECK(memory != MAP_FAILED && !*memory && (*memory = 1, !munmap(memory, 4096)));
 }
@@ -443,6 +476,7 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("packed files"), packed(home);
   SAY("odd names"), names(home);
   SAY("a shared file"), shared_file(home);
+  SAY("a file of its own functions"), own_file();
   SAY("media"), media(home);
   if (activity->env) SAY("references"), references(activity->env);
   else SAY("headset"), headset();  // start.cpp's
