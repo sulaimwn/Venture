@@ -26,6 +26,7 @@
 #include <atomic>
 #include <charconv>
 #include <condition_variable>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <format>
@@ -346,6 +347,35 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
   bool IsReadOnlyMemory(VAddr p) override {
     return accessible(p, 1, kProtRead | kProtExec) && !accessible(p, 1, kProtWrite);
   }
+  // Diagnostics: VENTURE_TRACE_A32_CODE=<soname> logs each block of that
+  // library as it is first translated, which shows how far its code ran;
+  // <soname>+<from>-<to> only those between two places in it (hexadecimal),
+  // with all registers and what stands there.
+  struct TracedCode {
+    std::string library;
+    unsigned long long from = 0, to = 0;
+    TracedCode() {
+      if (const auto* value = environment::getenv("VENTURE_TRACE_A32_CODE")) library = value;
+      if (const auto plus = library.rfind('+'); plus != library.npos && std::sscanf(library.c_str() + plus, "+%llx-%llx", &from, &to) == 2)
+        library.resize(plus);
+    }
+  };
+  void trace_code(const TracedCode& traced, VAddr p, std::uint64_t place) {
+    // Compiled on demand, so the registers are those the block starts with.
+    const auto& r = jit_->Regs();
+    if (!traced.to) {
+      log::info("a32-code", "{}+{:#x} r0-r4 {:x} {:x} {:x} {:x} {:x}", traced.library, place, r[0], r[1], r[2], r[3], r[4]);
+      return;
+    }
+    if (place < traced.from || place >= traced.to) return;
+    std::string line = std::format("+{:x} r0-r14", place);
+    for (int i = 0; i < 15; ++i) line += std::format(" {:x}", r[i]);
+    line += " code ";
+    std::array<std::uint8_t, 96> code{};
+    if (platform::read_memory(p, code.data(), code.size()))
+      for (const auto byte : code) line += std::format("{:02x}", byte);
+    log::info("a32-code", "{}", line);
+  }
   // Coprocessor callbacks in this pin have no immediate halt check. Isolate
   // each non-VFP coprocessor instruction, preserving ARM conditions and Thumb
   // IT translation, so an unsupported operation cannot execute a later store.
@@ -364,16 +394,10 @@ class A32Cpu final : public Cpu, private Dynarmic::A32::UserCallbacks {
     const auto start = Dynarmic::A32::LocationDescriptor{ir.block.Location()}.PC();
     if (p == start) [[unlikely]] {
       report_translation();
-      // Diagnostics: VENTURE_TRACE_A32_CODE=<soname> logs each block of that
-      // library as it is first translated, which shows how far its code ran.
-      static const char* traced = environment::getenv("VENTURE_TRACE_A32_CODE");
-      if (traced)
-        if (const auto* library = Linker::get().library_at(p); library && library->soname() == traced)
-{
-          // Compiled on demand, so the registers are those the block starts with.
-          const auto& r = jit_->Regs();
-          log::info("a32-code", "{}+{:#x} r0-r4 {:x} {:x} {:x} {:x} {:x}", traced, p - library->load_bias, r[0], r[1], r[2], r[3], r[4]);
-        }
+      static const TracedCode traced;
+      if (!traced.library.empty())
+        if (const auto* library = Linker::get().library_at(p); library && library->soname() == traced.library)
+          trace_code(traced, p, p - library->load_bias);
     }
     if (p != start && is_coprocessor(thumb, p)) {
       ir.SetTerm(Dynarmic::IR::Term::LinkBlock{ir.current_location});
