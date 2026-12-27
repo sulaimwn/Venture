@@ -68,7 +68,7 @@ struct Timespec {
 static_assert(sizeof(AndroidInit) == 32 && sizeof(GlesBinding) == 40 && sizeof(GlesImage) == 24);
 XrResult xrSetAndroidApplicationThreadKHR(XrSession, std::int32_t, std::uint32_t);
 // jobject* in Android LP64. The output is a real host JNI local reference;
-// this extension remains unavailable to A32 guests.
+// this extension remains unavailable to A32 guests on a PC (on a phone: android_translator/openxr.cpp).
 XrResult xrCreateSwapchainAndroidSurfaceKHR(XrSession, const XrSwapchainCreateInfo*, XrSwapchain*, void**);
 XrResult xrGetOpenGLESGraphicsRequirementsKHR(XrInstance, XrSystemId, GlesRequirements *);
 XrResult xrConvertTimespecTimeToTimeKHR(XrInstance, const Timespec *, XrTime *);

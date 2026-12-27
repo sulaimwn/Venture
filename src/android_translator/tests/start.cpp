@@ -2,29 +2,95 @@
 // The translator's start without Android and without a game: everything it
 // offers is there under the names 32-bit libraries use. A name that lacks its
 // description stops every 32-bit game, so this runs after each build.
+#include <malloc.h>
+
+#include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <span>
 #include <string>
+#include <utility>
+
+#include <dynarmic/interface/profiling.h>
 
 #include "android_translator/host.h"
 #include "core/address_space.h"
 #include "core/guest_heap.h"
+#include "core/guest_storage.h"
 #include "core/process.h"
 #include "core/process_runtime.h"
+#include "core/thread_runtime.h"
 #include "gfx/dispatch.h"
 #include "platform/low_memory.h"
 
+namespace {
+// Given "guest" and a folder: runs the test game there (guest.cpp, libguest.so) on the device of device.cpp.
+int guest(const char* folder) {
+  using namespace venture;
+  process_config().native_lib_dir = folder;
+  Linker::get().set_search_paths({folder});
+  auto& thread = GuestThread::adopt_current();
+  auto* library = Linker::get().open("libguest.so", kRtldNow, nullptr);
+  if (!library) return std::cout << Linker::get().take_error() << '\n', 1;
+  // ANativeActivity, whose first five and next words are callbacks, vm, env, clazz and the path of its files.
+  static std::array<std::uint32_t, 10> activity{};
+  activity[4] = h2g32(low_string((process_config().data_dir / "files").string()));
+  thread.call(library->find_symbol("ANativeActivity_onCreate"), {low_data(std::as_bytes(std::span(activity))), 0, 0});
+  return 0;
+}
+// Given "load", a folder and names in it: loads a game's own 32-bit libraries, which runs their constructors, and says
+// what the JIT made of them and what it keeps for that beside the code.
+int load(char** names, int count) {
+  using namespace venture;
+  static std::size_t blocks, code, linked;
+  static bool first;
+  static const auto heap = [] { return static_cast<std::size_t>(mallinfo().uordblks); };
+  Dynarmic::SetCodeRegistrationCallback([](const void* begin, const void* end, std::string_view) {
+    if (std::exchange(first, false)) linked = heap();
+    ++blocks;
+    code += static_cast<const std::byte*>(end) - static_cast<const std::byte*>(begin);
+  });
+  process_config().native_lib_dir = names[0];
+  Linker::get().set_search_paths({names[0]});
+  GuestThread::adopt_current();
+  for (int i = 1; i < count; ++i) {
+    const auto start = std::chrono::steady_clock::now();
+    blocks = code = 0, first = true;
+    auto* library = Linker::get().open(names[i], kRtldNow | kRtldGlobal, nullptr);
+    const auto spent = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+    if (!library) return std::cout << names[i] << ": " << Linker::get().take_error() << '\n', 1;
+    std::cout << names[i] << ": " << spent << " s, " << blocks << " blocks, " << code / 1024 << " KiB of code (" << code / std::max<std::size_t>(blocks, 1)
+              << " bytes each), " << (heap() - linked) / 1024 << " KiB beside it (" << (heap() - linked) / std::max<std::size_t>(blocks, 1) << " bytes each)" << std::endl;
+  }
+  return 0;
+}
+}  // namespace
+
 int main(int argc, char** argv) try {
   using namespace venture;
-  process_config().package = "com.example.game";
-  process_config().abi = "armeabi-v7a";
+  const bool loads = argc > 3 && !std::strcmp(argv[1], "load"), plays = argc == 3 && !std::strcmp(argv[1], "guest");
+  mallopt(M_BIONIC_SET_HEAP_TAGGING_LEVEL, M_HEAP_TAGGING_LEVEL_NONE);  // as the app asks for
+  auto& config = process_config();
+  config.package = "com.example.game";
+  config.abi = "armeabi-v7a";
+  if (plays) {  // as on a phone
+    const auto own = std::filesystem::temp_directory_path() / "venture-guest";
+    config.device_lib_dir = "/data/app/com.example.game/lib/arm64";
+    config.apk = own / "base.apk", config.data_dir = own / "data", config.outside_dir = own / "outside", config.guest_cache_dir = own / "cache";
+    for (const auto& folder : {config.data_dir, config.outside_dir, config.guest_cache_dir}) std::filesystem::create_directories(folder);
+  }
   select_process_isa(GuestIsa::a32);
-  platform::share_low_memory(1024ull << 20);
+  platform::share_low_memory((loads ? 2048ull : 1024ull) << 20);
   guest_heap::set_arena_size(256ull << 20);
   AddressSpace::get().initialize(GuestIsa::a32);
   freeze_process_isa();
   a32_host::register_libraries();
+  if (loads) std::_Exit(load(argv + 2, argc - 2));
+  if (plays) std::_Exit(guest(argv[2]));
 
   int missing = 0;
   const auto find = [&](const char* library, const char* name) {
@@ -40,9 +106,11 @@ int main(int argc, char** argv) try {
                            "vrapi_CreateAndroidSurfaceSwapChain3", "vrapi_GetSystemPropertyString", "vrapi_GetTrackingSpace",
                            "vrapi_GetTrackingTransform", "vrapi_GetHandPose", "vrapi_GetBodyPose", "vrapi_ShowFatalError",
                            "vrapi_UpdateHmdInfo", "vrapi_temp_SaveSpace",
-                           "_Z17vrapi_GetHandPoseP9ovrMobilejdP18ovrHandPoseHeader_"})
+                           "vrapi_GetTextureSwapChainAndroidSurface", "vrapi_HandGetSkeleton", "vrapi_GetMeshForHand",
+                           "ovr_GetLocalPreferenceValueForKey", "ovr_SetLocalPreferenceValueForKey",
+                           "_Z17vrapi_GetHandPoseP9ovrMobilejdP18ovrHandPoseHeader_", "_Z17vrapi_HandGetPoseP9ovrMobilejdP18ovrHandPoseHeader_"})
     find("libvrapi.so", name);
-  for (const auto* name : {"xrCreateInstance", "xrGetInstanceProcAddr", "xrEndFrame"}) find("libopenxr_loader.so", name);
+  for (const auto* name : {"xrCreateInstance", "xrGetInstanceProcAddr", "xrEndFrame", "xrCreateSwapchainAndroidSurfaceKHR"}) find("libopenxr_loader.so", name);
   for (const auto* name : {"eglGetDisplay", "eglSwapBuffers"}) find("libEGL.so", name);
   // Unreal asks eglGetProcAddress for these and calls them without looking.
   for (const auto* name : {"eglCreateSyncKHR", "eglDestroySyncKHR", "eglClientWaitSyncKHR", "eglPresentationTimeANDROID"})
@@ -56,6 +124,21 @@ int main(int argc, char** argv) try {
     find("libandroid.so", name);
   find("libc.so", "pthread_mutex_lock");
   if (!a32_host::platform_lookup(nullptr)) ++missing, std::cout << "no lookup of Meta's functions\n";
+  // Unity 2020.3 gives the library up when one of these is missing.
+  for (const auto* name : {"AMediaCodec_configure", "AMediaCodec_createCodecByName", "AMediaCodec_createDecoderByType", "AMediaCodec_createEncoderByType",
+                           "AMediaCodec_delete", "AMediaCodec_dequeueInputBuffer", "AMediaCodec_dequeueOutputBuffer", "AMediaCodec_flush",
+                           "AMediaCodec_getInputBuffer", "AMediaCodec_getOutputBuffer", "AMediaCodec_getOutputFormat", "AMediaCodec_queueInputBuffer",
+                           "AMediaCodec_releaseOutputBuffer", "AMediaCodec_releaseOutputBufferAtTime", "AMediaCodec_start", "AMediaCodec_stop",
+                           "AMediaDataSource_delete", "AMediaDataSource_new", "AMediaDataSource_setClose", "AMediaDataSource_setGetSize",
+                           "AMediaDataSource_setReadAt", "AMediaDataSource_setUserdata", "AMediaExtractor_advance", "AMediaExtractor_delete",
+                           "AMediaExtractor_getSampleFlags", "AMediaExtractor_getSampleTime", "AMediaExtractor_getSampleTrackIndex",
+                           "AMediaExtractor_getTrackCount", "AMediaExtractor_getTrackFormat", "AMediaExtractor_new", "AMediaExtractor_readSampleData",
+                           "AMediaExtractor_seekTo", "AMediaExtractor_selectTrack", "AMediaExtractor_setDataSource", "AMediaExtractor_setDataSourceCustom",
+                           "AMediaExtractor_setDataSourceFd", "AMediaExtractor_unselectTrack", "AMediaFormat_delete", "AMediaFormat_getBuffer",
+                           "AMediaFormat_getFloat", "AMediaFormat_getInt32", "AMediaFormat_getInt64", "AMediaFormat_getString", "AMediaFormat_new",
+                           "AMediaFormat_setBuffer", "AMediaFormat_setFloat", "AMediaFormat_setInt32", "AMediaFormat_setInt64", "AMediaFormat_setString",
+                           "AMediaFormat_toString"})
+    find("libmediandk.so", name);
   if (const auto key = find("libmediandk.so", "AMEDIAFORMAT_KEY_BIT_RATE"))
     if (const auto text = *g2h<std::uint32_t>(key); std::strcmp(g2h<const char>(text), "bitrate")) {
       ++missing;

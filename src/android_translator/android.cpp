@@ -102,6 +102,7 @@ void register_android() {
   // Meta's plugin records videos with it when it is asked to. Its Unreal form of 2018 takes some
   // of the keys as data, which has to be there when it loads: pointers to their names.
   auto media = std::make_shared<HleLibrary>("libmediandk.so");
+  register_media(*media);
   constexpr std::pair<const char*, const char*> keys[]{
 #include "android_translator/media_keys.inc"
   };

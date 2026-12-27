@@ -1,19 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// A 32-bit "game" that calls what more.cpp carries out and checks the answers.
-// Built with the NDK for armeabi-v7a as the library of a NativeActivity, and
-// opened in an app that has the translator. Its last line in the log says how
-// it went.
+// A 32-bit "game" that calls what more.cpp and media.cpp carry out and checks
+// the answers. Built with the NDK for armeabi-v7a as the library of a
+// NativeActivity, and opened in an app that has the translator. Its last line
+// in the log says how it went. start.cpp runs what needs no Android.
 #include <android/log.h>
 #include <android/native_activity.h>
 #include <android/trace.h>
 #include <arpa/inet.h>
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <ftw.h>
 #include <ifaddrs.h>
 #include <libgen.h>
 #include <locale.h>
 #include <malloc.h>
+#include <media/NdkMediaCodec.h>
+#include <media/NdkMediaDataSource.h>
+#include <media/NdkMediaExtractor.h>
 #include <poll.h>
 #include <sched.h>
 #include <stdlib.h>
@@ -31,6 +35,9 @@
 #include <xlocale.h>
 #include <zlib.h>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <string>
 #include <vector>
 
@@ -208,6 +215,199 @@ void packed(const std::string& home) {
   CHECK(inflate(&t, Z_FINISH) == Z_STREAM_END && back == in && !inflateEnd(&t));
   CHECK(crc32(0, in.data(), 5000) == crc32_combine(crc32(0, in.data(), 2000), crc32(0, in.data() + 2000, 3000), 3000));
 }
+
+// A path that Windows would write "\\save.dat" at the end of, and other names that only Windows has a rule for.
+void names(const std::string& home) {
+  for (const std::string odd : {"files\\save.dat", "with a dot.", "with a space ", "a:b*c?"}) {
+    const auto path = home + "/" + odd;
+    const int file = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+    CHECK(file >= 0 && write(file, "saved", 5) == 5 && !close(file));
+    struct stat about{};
+    CHECK(!stat(path.c_str(), &about) && about.st_size == 5);
+    bool listed = false;
+    auto* folder = opendir(home.c_str());
+    while (const auto* entry = folder ? readdir(folder) : nullptr) listed |= odd == entry->d_name;
+    CHECK(listed);
+    if (folder) closedir(folder);
+    CHECK(!rename(path.c_str(), (path + "2").c_str()) && access(path.c_str(), F_OK) && !unlink((path + "2").c_str()));
+  }
+  // The phone's own certificates.
+  if (auto* folder = opendir("/system/etc/security/cacerts")) {
+    int count = 0;
+    while (readdir(folder)) ++count;
+    CHECK(count > 50);
+    closedir(folder);
+  } else CHECK(access("/system/etc/security", F_OK));
+}
+
+// Android only writes a line about each of these mistakes.
+void references(JNIEnv* env) {
+  const auto text = env->NewStringUTF("four");
+  const auto kept = env->NewGlobalRef(text);
+  env->DeleteLocalRef(text), env->DeleteLocalRef(text), env->DeleteLocalRef(kept);
+  CHECK(!env->ExceptionCheck() && env->GetStringLength(static_cast<jstring>(kept)) == 4);
+  env->DeleteGlobalRef(kept), env->DeleteGlobalRef(kept), env->DeleteWeakGlobalRef(kept);
+  CHECK(!env->ExceptionCheck());
+}
+
+// What the app's libvrapi.so tells and hears, through records that differ between the two sides. Only with tests/device.cpp,
+// whose answers these are: an app would want a screen first.
+struct Head { int32_t type; uint32_t flags; float scale[4]; int32_t blend[2]; uint32_t reserved; };
+struct Pose32 { float pose[7], angular[3], linear[3], angular_acceleration[3], linear_acceleration[3]; uint32_t none; double time, prediction; };
+struct Curved { Head head; alignas(8) Pose32 at; struct { uint32_t chain; int32_t index; float tangents[16], area[4], texture[16]; } two[2]; };
+struct Old { int32_t type; uint32_t next; char layers[4 * 432]; int32_t count, flags; int64_t number; char rest[104]; };
+static_assert(sizeof(Head) == 36 && sizeof(Pose32) == 96 && sizeof(Curved) == 440 && sizeof(Old) == 1856 && offsetof(Old, count) == 1736);
+void headset() {
+  auto* const library = dlopen("libvrapi.so", RTLD_NOW);
+  CHECK(library);
+  const auto call = [&](const char* name, auto... arguments) {
+    const auto function = reinterpret_cast<int32_t (*)(decltype(arguments)...)>(dlsym(library, name));
+    if (!function) return CHECK(!name), 0;
+    return function(arguments...);
+  };
+  const char *unset = "unset", *key = "dev_gpuLevel";
+  CHECK(reinterpret_cast<const char*>(call("ovr_GetLocalPreferenceValueForKey", key, unset)) == unset);
+  call("ovr_SetLocalPreferenceValueForKey", key, "2");
+  CHECK(!dlsym(library, "ovr_NobodyKnowsThis"));
+
+  uint32_t java[3]{}, init[9]{1, 1, 1, 21, 0, 0x10300}, mode[12]{2};
+  CHECK(!call("vrapi_Initialize", init));
+  const auto mobile = call("vrapi_EnterVrMode", mode);
+  const auto chain = call("vrapi_CreateTextureSwapChain", 0, 4, 64, 64, 1, 1);
+  CHECK(mobile && chain && mobile != chain);
+  // A controller, two hands and a gamepad; what has no records here in between is left out.
+  uint32_t device[2]{};
+  std::vector<uint32_t> found;
+  for (uint32_t i = 0; !call("vrapi_EnumerateInputDevices", mobile, i, device) && i < 9; ++i) found.insert(found.end(), {device[0], device[1]});
+  CHECK((found == std::vector<uint32_t>{4, 1, 32, 3, 32, 4, 16, 7}));
+  for (const uint32_t type : {32u, 16u}) {
+    uint32_t about[5]{type, 3, 0, 0, 0xfeedface};
+    CHECK(!call("vrapi_GetInputDeviceCapabilities", mobile, about) && about[2] == 0x100 + type && about[3] == 0x203 && about[4] == 0xfeedface);
+  }
+  struct { uint32_t type, none; double time; float pinch[4], pointer[7]; uint32_t status, end; } hand{32, 0, 0, {}, {}, 0, 0xfeedface};
+  CHECK(!call("vrapi_GetCurrentInputState", mobile, 4u, &hand) && hand.time == 1.25 && hand.pinch[0] == 0.5f && hand.pinch[3] == 4 && hand.status == 0xabc && hand.end == 0xfeedface);
+  struct { uint32_t type, none; double time; uint32_t buttons; float axes[6]; uint32_t end; } pad{16, 0, 0, 0, {}, 0xfeedface};
+  CHECK(!call("vrapi_GetCurrentInputState", mobile, 7u, &pad) && pad.time == 1.25 && pad.buttons == 7 && pad.axes[0] == 0.125f && pad.axes[5] == 0.75f && pad.end == 0xfeedface);
+  // The hands' functions under both names: the older ones take a device's number, 3 or 4, for a side, 1 or 2.
+  struct { uint32_t version; double time; } pose{0xdf000001, 0};
+  CHECK(!call("vrapi_GetHandPose", mobile, 3u, 2.5, &pose) && pose.time == 5.5);
+  CHECK(!call("vrapi_HandGetPose", mobile, 4u, 2.5, &pose) && pose.time == 6.5);
+  uint32_t part[2]{};
+  const auto side = [&](const char* name, uint32_t which) { return part[1] = 0, call(name, mobile, which, part) ? 0 : part[1]; };
+  CHECK(side("vrapi_GetHandSkeleton", 1) == 0x71 && side("vrapi_GetSkeletonForHand", 2) == 0x72 && side("vrapi_HandGetSkeleton", 3) == 0x71);
+  CHECK(side("vrapi_GetHandMesh", 2) == 0x72 && side("vrapi_GetMeshForHand", 1) == 0x71 && side("vrapi_HandGetMesh", 4) == 0x72);
+  // Curved layers of three kinds in one frame.
+  static Curved layers[3];
+  uint32_t list[3];
+  for (int i = 0; i < 3; ++i) {
+    layers[i].head.type = std::array{3, 10, 17}[i];
+    for (auto& eye : layers[i].two) eye.chain = chain, eye.index = 1, eye.texture[15] = 9;
+    list[i] = reinterpret_cast<uint32_t>(&layers[i]);
+  }
+  struct { uint32_t flags, interval; uint64_t number; double time; uint64_t fence; uint32_t count, layers; } frame{0, 1, 1, 0, 0, 3, reinterpret_cast<uint32_t>(list)};
+  CHECK(!call("vrapi_SubmitFrame2", mobile, &frame) && call("vrapi_GetSystemStatusInt", java, 1) == 31017);
+  // The older frame, alone and behind one and two of the plug-in's records.
+  static Old old;
+  old.count = 2, old.number = 41;
+  static uint32_t sky[500]{0x10000002, reinterpret_cast<uint32_t>(&old)}, plugin[500]{0x10000001, reinterpret_cast<uint32_t>(sky)};
+  for (void* first : {static_cast<void*>(&old), static_cast<void*>(sky), static_cast<void*>(plugin)}) {
+    call("vrapi_SubmitFrame", mobile, static_cast<void*>(nullptr));
+    CHECK(call("vrapi_GetSystemStatusInt", java, 1) == -1);
+    call("vrapi_SubmitFrame", mobile, first);
+    CHECK(call("vrapi_GetSystemStatusInt", java, 1) == 412);
+  }
+}
+
+// A second of sound, told apart, taken apart and unpacked as Unity does it with a video's.
+std::vector<int16_t> g_sound;
+std::string wave() {
+  constexpr uint32_t rate = 22050;
+  g_sound.resize(rate);
+  for (size_t i = 0; i < g_sound.size(); ++i) g_sound[i] = static_cast<int16_t>(i * 37 % 20011 - 10000);
+  const uint32_t bytes = g_sound.size() * 2;
+  std::string out = "RIFF";
+  const auto word = [&](uint32_t value, int size) { out.append(reinterpret_cast<const char*>(&value), size); };
+  word(36 + bytes, 4), out += "WAVEfmt ", word(16, 4), word(1, 2), word(1, 2), word(rate, 4), word(rate * 2, 4), word(2, 2), word(16, 2);
+  out += "data", word(bytes, 4), out.append(reinterpret_cast<const char*>(g_sound.data()), bytes);
+  return out;
+}
+void play(AMediaExtractor* from) {
+  CHECK(AMediaExtractor_getTrackCount(from) == 1);
+  auto* format = AMediaExtractor_getTrackFormat(from, 0);
+  const char* type = nullptr;
+  int32_t rate = 0;
+  int64_t length = 0;
+  CHECK(format && AMediaFormat_getString(format, AMEDIAFORMAT_KEY_MIME, &type) && !strcmp(type, "audio/raw"));
+  CHECK(AMediaFormat_getInt32(format, AMEDIAFORMAT_KEY_SAMPLE_RATE, &rate) && rate == 22050);
+  CHECK(AMediaFormat_getInt64(format, AMEDIAFORMAT_KEY_DURATION, &length) && length > 990000 && length < 1010000);
+  CHECK(!AMediaExtractor_selectTrack(from, 0));
+  auto* codec = AMediaCodec_createDecoderByType("audio/raw");
+  CHECK(codec && !AMediaCodec_configure(codec, format, nullptr, nullptr, 0) && !AMediaCodec_start(codec));
+  std::string got;
+  bool sent = false, done = false;
+  for (int tries = 0; codec && !done && tries < 2000; ++tries) {
+    if (!sent)
+      if (const auto index = AMediaCodec_dequeueInputBuffer(codec, 5000); index >= 0) {
+        size_t room = 0;
+        auto* into = AMediaCodec_getInputBuffer(codec, index, &room);
+        const auto size = into ? AMediaExtractor_readSampleData(from, into, room) : -1;
+        sent = size < 0;
+        CHECK(!AMediaCodec_queueInputBuffer(codec, index, 0, sent ? 0 : size, sent ? 0 : AMediaExtractor_getSampleTime(from), sent ? AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM : 0));
+        AMediaExtractor_advance(from);
+      }
+    AMediaCodecBufferInfo info{};
+    if (const auto index = AMediaCodec_dequeueOutputBuffer(codec, &info, 5000); index >= 0) {
+      size_t room = 0;
+      if (const auto* out = AMediaCodec_getOutputBuffer(codec, index, &room); out && info.size > 0) got.append(reinterpret_cast<const char*>(out) + info.offset, info.size);
+      done = info.flags & AMEDIACODEC_BUFFER_FLAG_END_OF_STREAM;
+      AMediaCodec_releaseOutputBuffer(codec, index, false);
+    }
+  }
+  CHECK(done && got.size() == g_sound.size() * 2 && !memcmp(got.data(), g_sound.data(), std::min(got.size(), g_sound.size() * 2)));
+  if (codec) AMediaCodec_stop(codec), AMediaCodec_delete(codec);
+  if (format) AMediaFormat_delete(format);
+}
+void media(const std::string& home) {
+  auto* format = AMediaFormat_new();
+  AMediaFormat_setInt64(format, "long", 5000000000), AMediaFormat_setFloat(format, "part", 0.75f), AMediaFormat_setString(format, "text", "words");
+  AMediaFormat_setBuffer(format, "bytes", "\1\2\3", 3);
+  int64_t whole = 0;
+  float part = 0;
+  const char* text = nullptr;
+  void* bytes = nullptr;
+  size_t size = 0;
+  CHECK(AMediaFormat_getInt64(format, "long", &whole) && whole == 5000000000 && AMediaFormat_getFloat(format, "part", &part) && part == 0.75f);
+  CHECK(AMediaFormat_getString(format, "text", &text) && !strcmp(text, "words") && !AMediaFormat_getString(format, "none", &text));
+  CHECK(AMediaFormat_getBuffer(format, "bytes", &bytes, &size) && size == 3 && !memcmp(bytes, "\1\2\3", 3) && strstr(AMediaFormat_toString(format), "words"));
+  CHECK(!AMediaFormat_delete(format) && !AMediaCodec_createEncoderByType("audio/mp4a-latm"));
+
+  const auto path = home + "/sound.wav", sound = "before" + wave();
+  int file = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0600);
+  CHECK(write(file, sound.data(), sound.size()) == ssize_t(sound.size()) && !close(file));
+  file = open(path.c_str(), O_RDONLY);
+  auto* from = AMediaExtractor_new();
+  CHECK(from && !AMediaExtractor_setDataSourceFd(from, file, 6, sound.size() - 6));
+  close(file);
+  play(from);
+  CHECK(!AMediaExtractor_delete(from));
+  unlink(path.c_str());
+
+  static const std::string* reads = nullptr;
+  reads = &sound;
+  auto* source = AMediaDataSource_new();
+  AMediaDataSource_setUserdata(source, const_cast<char*>("mine"));
+  AMediaDataSource_setGetSize(source, [](void* user) { return strcmp(static_cast<char*>(user), "mine") ? -1 : ssize_t(reads->size() - 6); });
+  AMediaDataSource_setReadAt(source, [](void*, off64_t at, void* out, size_t size) {
+    if (at + 6 >= off64_t(reads->size())) return ssize_t(-1);
+    size = std::min(size, size_t(reads->size() - 6 - at));
+    memcpy(out, reads->data() + 6 + at, size);
+    return ssize_t(size);
+  });
+  from = AMediaExtractor_new();
+  CHECK(!AMediaExtractor_setDataSourceCustom(from, source));
+  play(from);
+  AMediaExtractor_delete(from), AMediaDataSource_delete(source);
+}
 }  // namespace
 
 extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(ANativeActivity* activity, void*, size_t) {
@@ -218,5 +418,9 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("words"), words();
   SAY("numbers"), numbers();
   SAY("packed files"), packed(home);
+  SAY("odd names"), names(home);
+  SAY("media"), media(home);
+  if (activity->env) SAY("references"), references(activity->env);
+  else SAY("headset"), headset();  // start.cpp's
   SAY("%d checks held, %d did not", g_right, g_wrong);
 }

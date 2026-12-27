@@ -65,6 +65,10 @@ GuestAddr egl(gfx::a32::Handle kind, GuestAddr name) {
   return reinterpret_cast<std::uintptr_t>(gfx::a32::decode(kind, static_cast<std::uint32_t>(name)));
 }
 
+// The surfaces that games got for videos and pages, by the swapchain that shows them: 32-bit JNI global references.
+std::mutex surfaces_mutex;
+std::map<std::uint64_t, std::uint32_t> surfaces;
+
 std::map<std::string, GuestAddr, std::less<>>& thunks() {
   static std::map<std::string, GuestAddr, std::less<>> all;
   return all;
@@ -103,6 +107,22 @@ XrResult xrCreateSession(XrInstance instance, const XrSessionCreateInfo* info, X
     }
   FORWARD(xrCreateSession, (instance, info, out))
 }
+XrResult xrDestroySwapchain(XrSwapchain swapchain) {
+  std::uint32_t surface = 0;
+  {
+    std::lock_guard lock(surfaces_mutex);
+    if (const auto known = surfaces.find(reinterpret_cast<std::uint64_t>(swapchain)); known != surfaces.end()) {
+      surface = known->second;
+      surfaces.erase(known);
+    }
+  }
+  if (surface) java::jni32::delete_reference(surface, JNIGlobalRefType);
+  FORWARD(xrDestroySwapchain, (swapchain))
+}
+XrResult xrCreateSwapchainAndroidSurfaceKHR(XrSession session, const XrSwapchainCreateInfo* info, XrSwapchain* out, void** surface) {
+  const auto function = reinterpret_cast<decltype(&xrCreateSwapchainAndroidSurfaceKHR)>(host("xrCreateSwapchainAndroidSurfaceKHR"));
+  return function ? function(session, info, out, surface) : XR_ERROR_FUNCTION_UNSUPPORTED;
+}
 XrResult xrGetOpenGLESGraphicsRequirementsKHR(XrInstance instance, XrSystemId system, GlesRequirements* out) {
   FORWARD(xrGetOpenGLESGraphicsRequirementsKHR, (instance, system, out))
 }
@@ -129,12 +149,54 @@ XrResult xrGetInstanceProcAddr(XrInstance, const char* name, PFN_xrVoidFunction*
 }
 #undef FORWARD
 }  // namespace guest
+
+namespace {
+// Not among the generated adapters, for its last argument is one of Java's.
+void create_surface_swapchain(CallContext& c) {
+  struct Wire {
+    std::uint32_t type, next;
+    std::uint64_t create, usage;
+    std::int64_t format;
+    std::uint32_t samples, width, height, faces, layers, levels;
+  } from;
+  static_assert(sizeof(Wire) == 56 && offsetof(Wire, samples) == 32);
+  hle::a32::ArgCursor32 at(c.cpu(), c.registers32());
+  const auto session = reinterpret_cast<XrSession>(at.pair());
+  const auto info = at.word(), swapchain_at = at.word(), surface_at = at.word();
+  auto result = XR_ERROR_VALIDATION_FAILURE;
+  if (info && swapchain_at && surface_at) try {
+      hle::a32::read_bytes(info, &from, sizeof(from));
+      hle::a32::check_out(swapchain_at);
+      hle::a32::check_out(surface_at);
+      const XrSwapchainCreateInfo wanted{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, from.create, from.usage, from.format, from.samples,
+                                         from.width, from.height, from.faces, from.layers, from.levels};
+      XrSwapchain swapchain{};
+      void* surface = nullptr;
+      auto* const env = java::env_no_attach();
+      result = env ? guest::xrCreateSwapchainAndroidSurfaceKHR(session, &wanted, &swapchain, &surface) : XR_ERROR_RUNTIME_FAILURE;
+      if (XR_SUCCEEDED(result)) {
+        const auto name = java::jni32::reference(env->NewGlobalRef(static_cast<jobject>(surface)), JNIGlobalRefType);
+        {
+          std::lock_guard lock(surfaces_mutex);
+          surfaces.insert_or_assign(reinterpret_cast<std::uint64_t>(swapchain), name);
+        }
+        hle::a32::write_bytes(swapchain_at, &swapchain, 8);
+        hle::a32::write_bytes(surface_at, &name, 4);
+      }
+    } catch (const hle::a32::AbiError&) {
+      result = XR_ERROR_VALIDATION_FAILURE;
+    }
+  c.return_x(static_cast<std::uint32_t>(result));
+}
+}  // namespace
+void register_surface_swapchain() { hle::a32::register_plain(kLibrary, "xrCreateSwapchainAndroidSurfaceKHR", create_surface_swapchain); }
 }  // namespace venture::hle::openxr
 
 namespace venture::a32_host {
 void register_openxr() {
   using namespace hle::openxr;
   register_a32_adapters();
+  register_surface_swapchain();
   auto lib = std::make_shared<HleLibrary>(kLibrary, std::vector<std::string>{process_config().guest_native_lib_dir() + "/" + kLibrary});
   const auto offer = [&](const char* name) {
     if (!hle::a32::callable(kLibrary, name)) return;
@@ -146,7 +208,7 @@ void register_openxr() {
 #include "hle/openxr/generated/commands.inc"
 #undef VENTURE_XR_COMMAND
   for (auto name : {"xrSetAndroidApplicationThreadKHR", "xrGetOpenGLESGraphicsRequirementsKHR", "xrConvertTimespecTimeToTimeKHR",
-                    "xrConvertTimeToTimespecTimeKHR"})
+                    "xrConvertTimeToTimespecTimeKHR", "xrCreateSwapchainAndroidSurfaceKHR"})
     offer(name);
   if (const auto it = thunks().find("xrInitializeLoaderKHR"); it != thunks().end())
     lib->add_function("_Z21xrInitializeLoaderKHRPK29XrLoaderInitInfoBaseHeaderKHR", it->second);

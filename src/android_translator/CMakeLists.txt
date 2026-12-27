@@ -12,19 +12,24 @@ add_executable(venture_a32_abi_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memory_
   ${guest_tests}/core_a32_abi_test.cpp ${guest_tests}/libc_a32_test.cpp ${guest_tests}/zlib_a32_test.cpp
   ${guest_tests}/a32_signal_test.cpp)
 target_link_libraries(venture_a32_abi_tests PRIVATE venture_runtime venture_hle doctest::doctest)
+add_executable(venture_a32_loader_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memory_main.cpp ${guest_tests}/elf32_loader_test.cpp
+  ${PROJECT_SOURCE_DIR}/src/runtime/java/elf_exports.cpp)
+target_link_libraries(venture_a32_loader_tests PRIVATE venture_runtime venture_hle doctest::doctest miniz)
 add_executable(venture_a32_memory_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memory_main.cpp ${guest_tests}/a32_memory_test.cpp)
 target_link_libraries(venture_a32_memory_tests PRIVATE venture_runtime venture_hle doctest::doctest)
 add_executable(venture_a32_cpu_tests EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/test_main.cpp ${guest_tests}/core_a32_cpu_test.cpp)
 target_link_libraries(venture_a32_cpu_tests PRIVATE dynarmic venture_runtime venture_hle doctest::doctest)
 # Linked statically, they run on any Linux with that CPU, GitHub's machines included.
-option(VENTURE_ANDROID_STATIC_TESTS "Link venture_a32_cpu_tests statically" OFF)
+option(VENTURE_ANDROID_STATIC_TESTS "Link the tests statically" OFF)
 if(VENTURE_ANDROID_STATIC_TESTS)
   add_library(venture_test_log STATIC EXCLUDE_FROM_ALL tests/log.c)
   set_target_properties(venture_test_log PROPERTIES OUTPUT_NAME log ARCHIVE_OUTPUT_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}/static)
-  add_dependencies(venture_a32_cpu_tests venture_test_log)
-  set_target_properties(venture_a32_cpu_tests PROPERTIES POSITION_INDEPENDENT_CODE OFF)
-  target_link_directories(venture_a32_cpu_tests BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/static)
-  target_link_options(venture_a32_cpu_tests PRIVATE -static)
+  foreach(test venture_a32_cpu_tests venture_a32_memory_tests venture_a32_abi_tests venture_a32_loader_tests)
+    add_dependencies(${test} venture_test_log)
+    set_target_properties(${test} PROPERTIES POSITION_INDEPENDENT_CODE OFF)
+    target_link_directories(${test} BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/static)
+    target_link_options(${test} PRIVATE -static)
+  endforeach()
 endif()
 
 # libventure_a32.so, and the stand-in an adapted game gets for each 32-bit
@@ -40,7 +45,7 @@ add_custom_command(OUTPUT ${generated}/gl_dispatch.cpp
   DEPENDS ${PROJECT_SOURCE_DIR}/tools/codegen/gl_thunks.py
   VERBATIM)
 enable_language(ASM)
-add_library(venture_a32 SHARED entry.cpp android.cpp native_activity.cpp audio.cpp graphics.cpp vrapi.cpp openxr.cpp avatars.cpp platform.cpp more.cpp
+add_library(venture_a32 SHARED entry.cpp android.cpp native_activity.cpp audio.cpp graphics.cpp vrapi.cpp openxr.cpp avatars.cpp platform.cpp more.cpp media.cpp
   ${runtime}/hle/libandroid/assets.cpp ${runtime}/hle/libandroid/configuration.cpp
   ${runtime}/hle/libandroid/looper.cpp ${runtime}/hle/libandroid/input.cpp
   ${runtime}/android/package_assets.cpp ${runtime}/android/handles32.cpp
@@ -71,11 +76,14 @@ target_link_libraries(venture_a32_stub PRIVATE venture_a32)
 
 if(VENTURE_ANDROID_STATIC_TESTS)
   # Android's own functions are left out: registering names calls none.
-  add_executable(venture_a32_start_tests EXCLUDE_FROM_ALL tests/start.cpp $<TARGET_OBJECTS:venture_a32>)
+  add_executable(venture_a32_start_tests EXCLUDE_FROM_ALL tests/start.cpp tests/device.cpp $<TARGET_OBJECTS:venture_a32>)
   target_include_directories(venture_a32_start_tests PRIVATE ${PROJECT_SOURCE_DIR}/src ${runtime})
-  target_link_libraries(venture_a32_start_tests PRIVATE venture_runtime venture_hle venture_common)
+  target_include_directories(venture_a32_start_tests SYSTEM PRIVATE
+    ${venture_vulkan_headers_SOURCE_DIR}/include ${venture_xr_headers_SOURCE_DIR}/include)
+  target_compile_definitions(venture_a32_start_tests PRIVATE VK_NO_PROTOTYPES)
+  target_link_libraries(venture_a32_start_tests PRIVATE dynarmic venture_runtime venture_hle venture_common)
   add_dependencies(venture_a32_start_tests venture_test_log)
   set_target_properties(venture_a32_start_tests PROPERTIES POSITION_INDEPENDENT_CODE OFF)
   target_link_directories(venture_a32_start_tests BEFORE PRIVATE ${CMAKE_CURRENT_BINARY_DIR}/static)
-  target_link_options(venture_a32_start_tests PRIVATE -static -Wl,--unresolved-symbols=ignore-all)
+  target_link_options(venture_a32_start_tests PRIVATE -static -Wl,--unresolved-symbols=ignore-all -Wl,--wrap=dlopen,--wrap=dlsym)
 endif()

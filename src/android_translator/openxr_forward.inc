@@ -32,7 +32,6 @@ XrResult xrDestroyPassthroughFB(XrPassthroughFB passthrough) { FORWARD(xrDestroy
 XrResult xrDestroyPassthroughLayerFB(XrPassthroughLayerFB layer) { FORWARD(xrDestroyPassthroughLayerFB, (layer)) }
 XrResult xrDestroySession(XrSession session) { FORWARD(xrDestroySession, (session)) }
 XrResult xrDestroySpace(XrSpace space) { FORWARD(xrDestroySpace, (space)) }
-XrResult xrDestroySwapchain(XrSwapchain swapchain) { FORWARD(xrDestroySwapchain, (swapchain)) }
 XrResult xrDestroyTriangleMeshFB(XrTriangleMeshFB mesh) { FORWARD(xrDestroyTriangleMeshFB, (mesh)) }
 XrResult xrDiscoverSpacesMETA(XrSession session, const XrSpaceDiscoveryInfoMETA* info, XrAsyncRequestIdFB* requestId) { FORWARD(xrDiscoverSpacesMETA, (session, info, requestId)) }
 XrResult xrEndFrame(XrSession session, const XrFrameEndInfo* frameEndInfo) { FORWARD(xrEndFrame, (session, frameEndInfo)) }

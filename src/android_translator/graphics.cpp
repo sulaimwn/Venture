@@ -163,6 +163,7 @@ GuestAddr get_proc_address(const char* name) { return name ? guest_proc_address(
 struct Extensions {
   std::vector<std::string> names;
   std::string all;
+  bool multisampled = false;  // GL_EXT_multisampled_render_to_texture
 };
 // What this layer cannot carry: callbacks and persistent mappings into the
 // guest, 64-bit pointers handed out by the driver, and external OS memory.
@@ -201,6 +202,7 @@ const Extensions& extensions() {
       return none;
     }
     const auto has = [&](std::string_view name) { return std::ranges::find(it->second.names, name) != it->second.names.end(); };
+    it->second.multisampled = has("GL_EXT_multisampled_render_to_texture");
     if (has(kViews) && !has(kSmoothViews)) {
       // Nor do they draw both eyes at once while a game measures the time it takes.
       std::erase(it->second.names, "GL_EXT_disjoint_timer_query");
@@ -220,6 +222,21 @@ void smooth_views(GLenum target, GLenum attachment, GLuint texture, GLint level,
   extensions();
   if (stand_in_for_smooth_views && plain) plain(target, attachment, texture, level, first, count);
   else if (smooth) smooth(target, attachment, texture, level, samples, first, count);
+}
+// EGL gives native games an address for these on drivers that lack them, too. There they draw without smoothing.
+bool without_samples() {
+  const auto& all = extensions();  // empty without a context
+  return !all.names.empty() && !all.multisampled;
+}
+void multisampled_storage(GLenum target, GLsizei samples, GLenum format, GLsizei width, GLsizei height) {
+  static const auto smooth = egl_extension<PFNGLRENDERBUFFERSTORAGEMULTISAMPLEEXTPROC>("glRenderbufferStorageMultisampleEXT");
+  if (smooth && !without_samples()) smooth(target, samples, format, width, height);
+  else glRenderbufferStorage(target, format, width, height);
+}
+void multisampled_texture(GLenum target, GLenum attachment, GLenum kind, GLuint texture, GLint level, GLsizei samples) {
+  static const auto smooth = egl_extension<PFNGLFRAMEBUFFERTEXTURE2DMULTISAMPLEEXTPROC>("glFramebufferTexture2DMultisampleEXT");
+  if (smooth && !without_samples()) smooth(target, attachment, kind, texture, level, samples);
+  else glFramebufferTexture2D(target, attachment, kind, texture, level);
 }
 const GLubyte* gl_text(const char* text) { return text ? reinterpret_cast<const GLubyte*>(low_string(text)) : nullptr; }
 const GLubyte* get_string(GLenum name) {
@@ -527,6 +544,8 @@ void register_graphics() {
   ADAPT(glGetSynciv, glGetSynciv);
   ADAPT(glEGLImageTargetTexture2DOES, image_texture);
   ADAPT(glFramebufferTextureMultisampleMultiviewOVR, smooth_views);
+  ADAPT(glRenderbufferStorageMultisampleEXT, multisampled_storage);
+  ADAPT(glFramebufferTexture2DMultisampleEXT, multisampled_texture);
 #undef ADAPT
   {
     std::lock_guard lock(registry_mutex);
