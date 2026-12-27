@@ -17,7 +17,8 @@ add_executable(venture_a32_loader_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memo
 target_link_libraries(venture_a32_loader_tests PRIVATE venture_runtime venture_hle doctest::doctest miniz)
 add_executable(venture_a32_memory_tests EXCLUDE_FROM_ALL ${guest_tests}/a32_memory_main.cpp ${guest_tests}/a32_memory_test.cpp)
 target_link_libraries(venture_a32_memory_tests PRIVATE venture_runtime venture_hle doctest::doctest)
-add_executable(venture_a32_cpu_tests EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/test_main.cpp ${guest_tests}/core_a32_cpu_test.cpp)
+add_executable(venture_a32_cpu_tests EXCLUDE_FROM_ALL ${PROJECT_SOURCE_DIR}/tests/test_main.cpp ${guest_tests}/core_a32_cpu_test.cpp
+  ${guest_tests}/invalidation_gate_test.cpp)
 target_link_libraries(venture_a32_cpu_tests PRIVATE dynarmic venture_runtime venture_hle doctest::doctest)
 # Linked statically, they run on any Linux with that CPU, GitHub's machines included.
 option(VENTURE_ANDROID_STATIC_TESTS "Link the tests statically" OFF)

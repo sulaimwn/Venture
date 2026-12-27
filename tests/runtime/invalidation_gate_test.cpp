@@ -2,6 +2,7 @@
 #include "cpu/invalidation_gate.h"
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <memory>
 #include <thread>
 #include <vector>
@@ -46,6 +47,44 @@ TEST_CASE("invalidation gate never lets a run start with a completed invalidatio
   gate.leave();
   CHECK(ok);
   for (int t = 0; t < threads; ++t) CHECK(applied[t] == per_thread);
+}
+
+TEST_CASE("an invalidation that meets the owner on its way back into a run does not wait for that run") {
+  // The halt ends the owner's run and is used up with that; before the
+  // invalidator reads the epoch, the owner has counted itself into its next
+  // run. That one applies the range and may go on without end: a game's thread
+  // that counts up to a time in steps of 0 did.
+  InvalidationGate gate;
+  std::atomic<int> step = 0;
+  std::atomic<bool> done = false;
+  int applied = 0;
+  const auto apply = [&](std::uint64_t, std::uint64_t) { ++applied; };
+  gate.enter(apply);
+  std::thread invalidator([&] {
+    gate.wait(gate.queue(7, 1, [&] {
+      step = 1;
+      while (step != 2) std::this_thread::yield();
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));  // the owner waits for the lock by now
+    }));
+    done = true;
+  });
+  while (step != 1) std::this_thread::yield();
+  gate.leave();
+  step = 2;
+  gate.enter(apply);
+  CHECK(applied == 1);
+  for (int i = 0; i < 2000 && !done; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  CHECK(done.load());
+  // One that comes during this run waits for its end, as ever.
+  done = false;
+  std::thread later([&] { gate.wait(gate.queue(8, 1, [&] { step = 3; })); done = true; });
+  while (step != 3) std::this_thread::yield();
+  std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  CHECK_FALSE(done.load());
+  gate.leave();
+  invalidator.join();
+  later.join();
+  CHECK(done.load());
 }
 
 TEST_CASE("a parked run does not hold up invalidation and applies it at its next entry") {

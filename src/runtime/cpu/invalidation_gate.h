@@ -17,6 +17,13 @@ namespace venture {
 // The epoch is odd while the owner runs; entry and exit each add one. All
 // operations are sequentially consistent, so a queue() that reads an even
 // epoch is ordered before the next entry, which then sees the pending flag.
+//
+// queue() may also catch the owner on its way back in: the halt has ended one
+// run and is used up, and the epoch it reads is already the next run's. That
+// one applies the range before it executes anything, but nothing need ever end
+// it (a game's thread waited in a loop without end, and with it every thread
+// that wrote code). So an entry that applies ranges adds two more: whoever
+// waits for it is let go, and the epoch stays odd.
 class InvalidationGate {
  public:
   // Owner, before Jit::Run: apply and clear the pending ranges.
@@ -31,6 +38,8 @@ class InvalidationGate {
     if (profile::invalidation_tracing)
       profile::record_invalidation_apply(static_cast<unsigned>(ranges_.size()), static_cast<std::uint64_t>(monotonic_ns() - begin));
     ranges_.clear();
+    epoch_.fetch_add(2);
+    if (waiters_.load()) stopped_.notify_all();
   }
   // Owner, after Jit::Run returns or throws.
   void leave() {
@@ -61,8 +70,8 @@ class InvalidationGate {
     const auto epoch = epoch_.load();
     return epoch & 1 ? epoch + 1 : 0;
   }
-  // Any thread: block until the run that queue() caught has ended. The owner
-  // never waits for itself.
+  // Any thread: block until the run that queue() caught has ended or applied
+  // the range. The owner never waits for itself.
   void wait(std::uint64_t epoch) {
     if (!epoch || owner_ == std::this_thread::get_id()) return;
     std::unique_lock lock(mutex_);

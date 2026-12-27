@@ -244,6 +244,43 @@ constexpr bool counted = true;
 #else
 constexpr bool counted = false;
 #endif
+TEST_CASE("A32 threads in endless loops do not hold up new code elsewhere") {
+  // A loop that never ends by itself: each invalidation has to stop it, also
+  // one that comes while the thread is on its way back from the one before.
+  test::A32Memory m;
+  auto backend = make_a32_backend({8, m.query});
+  const GuestAddr loops[]{m.arm(0x100, {0xe3500000,          // cmp r0,#0
+                                        0x0afffffd, svc}),   // beq the line before
+                          m.thumb(0x200, {0xe7fe}),          // b .
+                          m.arm(0x300, {0xe3500000, 0x0afffffd, svc})};
+  const auto elsewhere = m.arm(0x4000, {svc});
+  std::atomic<int> running = 0;
+  std::atomic<bool> stop = false;
+  std::array<std::atomic<Cpu*>, 3> cpus{};
+  std::vector<std::thread> threads;
+  for (int i = 0; i < 3; ++i)
+    threads.emplace_back([&, i] {
+      auto cpu = backend->create_cpu();
+      cpu->set_pc(loops[i]);
+      cpus[i] = cpu.get();
+      ++running;
+      while (!stop) cpu->run();
+      while (cpus[i]) std::this_thread::yield();  // the test still asks it to stop
+    });
+  while (running < 3) std::this_thread::yield();
+  std::atomic<int> done = 0;
+  std::thread invalidator([&] {
+    for (; done < 20000; ++done) backend->invalidate(elsewhere, 4);
+  });
+  int before = -1;
+  for (int now = 0; now < 20000 && now != before; now = done) before = now, std::this_thread::sleep_for(std::chrono::seconds(1));
+  CHECK(done.load() == 20000);
+  stop = true;
+  for (auto& cpu : cpus) cpu.load()->request_halt(), cpu = nullptr;
+  invalidator.join();
+  for (auto& thread : threads) thread.join();
+}
+
 TEST_CASE("A32 blocks keep short records, whose number falls with the code cache") {
   // 32-bit Unreal games compile hundreds of thousands of blocks on forty
   // threads: with kilobytes of records for each, Android ended them.
