@@ -10,6 +10,7 @@
 #include <sys/system_properties.h>
 #include <unistd.h>
 
+#include <array>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -38,6 +39,8 @@
 #include "java/internal.h"
 #include "java/method_hooks.h"
 #include "platform/low_memory.h"
+#include "platform/memory.h"
+#include "platform/profile.h"
 
 namespace venture::java {
 // JVMTI hooks of Java methods, which mods use on a PC.
@@ -115,6 +118,35 @@ void developer_options() {
       setenv(std::string(option.substr(0, equals)).c_str(), std::string(option.substr(equals + 1)).c_str(), 1);
     }
     rest.remove_prefix(std::min(end + 1, rest.size()));
+  }
+}
+
+// The other half of the report on a game that hangs: where each of the process' threads is outside the 32-bit code, by
+// what its stack holds of return addresses, and the time it has used. Of the engine's own functions only the place is known.
+void log_host_threads() {
+  const auto place = [](std::uintptr_t at) {
+    Dl_info info{};
+    if (!dladdr(reinterpret_cast<void*>(at), &info) || !info.dli_fname) return std::string();
+    const std::string_view path = info.dli_fname;
+    return std::format("{}+{:x}{}{}", path.substr(path.rfind('/') + 1), at - reinterpret_cast<std::uintptr_t>(info.dli_fbase), info.dli_sname ? " " : "", info.dli_sname ? info.dli_sname : "");
+  };
+  for (const auto& thread : platform::profile_threads()) {
+    std::array<std::uintptr_t, 400> words{};
+    std::uintptr_t now = 0;
+    std::size_t count = 0;
+    std::uint64_t ns = 0;
+    if (!platform::profile_cpu_time(thread, ns) || !platform::profile_host_stack(thread, words, now, count)) continue;
+    auto line = place(now);
+    int found = 0;
+    for (std::size_t i = 0; i < count && found < 10; ++i) {
+      std::uint32_t before = 0;  // a call goes before a return address; anything else here only looks like one
+      if (words[i] < 0x10000 || (words[i] & 3) || !platform::read_memory(words[i] - 4, &before, 4)) continue;
+#ifdef __aarch64__
+      if ((before & 0xfc000000) != 0x94000000 && (before & 0xfffffc1f) != 0xd63f0000) continue;
+#endif
+      if (const auto from = place(words[i]); !from.empty()) line += " < " + from, ++found;
+    }
+    log::error("a32", "thread {} ({}), {} ms: {}", thread.id, thread.name, ns / 1'000'000, line.empty() ? "in translated code" : line);
   }
 }
 
@@ -199,6 +231,7 @@ void start(JavaVM* vm, JNIEnv* env, jobject game_loader) {
         std::this_thread::sleep_for(period);
         signals::try_log_guest_threads_raw("periodic", true);
         signals::log_guest_threads("where they come from");
+        log_host_threads();
       }
     }).detach();
   const auto layout = low32::layout();

@@ -828,6 +828,7 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
     std::uint32_t host_call = 0;
     std::array<std::uint32_t, 4> arguments{}; // A32: what the host call was given
     std::uint32_t pointee = 0;                // and the word its second argument points to (a futex)
+    std::array<std::uint32_t, 13> registers{}; // A32: r0-r12
     std::array<GuestAddr, 32> frames{};
     unsigned count = 0;
   };
@@ -840,7 +841,8 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
     row.tid = thread.tid(); row.pc = cpu.pc(); row.lr = cpu.lr(); row.sp = cpu.sp();
     row.host_call = thread.host_call.load(std::memory_order_relaxed);
     if (cpu.isa() != GuestIsa::a64) {
-      for (int i = 0; i < 4; ++i) row.arguments[i] = static_cast<std::uint32_t>(cpu.x(i));
+      for (int i = 0; i < 13; ++i) row.registers[i] = static_cast<std::uint32_t>(cpu.x(i));
+      std::copy_n(row.registers.begin(), 4, row.arguments.begin());
       if (row.arguments[1] >= 0x10000 && !(row.arguments[1] & 3))
         platform::read_memory(row.arguments[1], &row.pointee, sizeof(row.pointee));
       return;
@@ -880,6 +882,9 @@ bool try_log_guest_threads_raw(std::string_view reason, bool symbols) {
       if (process_config().isa() == GuestIsa::a32)
         host += std::format("({:#x}, {:#x} -> {:#x}, {:#x}, {:#x})", row.arguments[0], row.arguments[1], row.pointee,
                             row.arguments[2], row.arguments[3]);
+    } else if (process_config().isa() == GuestIsa::a32 && row.pc) {
+      host = " r0-r12";
+      for (const auto r : row.registers) host += std::format(" {:x}", r);
     }
     log::error("startup-snapshot", "guest tid={} pc={:#x}{} lr={:#x}{} sp={:#x}{}", row.tid, row.pc, name(row.pc),
                row.lr, name(row.lr), row.sp, host);

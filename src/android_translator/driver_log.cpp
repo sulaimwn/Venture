@@ -2,7 +2,8 @@
 // For games that show nothing, or that stop inside the graphics driver. Two
 // developer options (entry.cpp):
 //   VENTURE_GL_DEBUG=1  what the driver has against the game's calls, each
-//     thing once and with the calls before it; those also when it crashes.
+//     thing once for each function and with the calls before it; those also
+//     when it crashes.
 //   VENTURE_GL_FRAME=40  so many seconds after the start all calls of one
 //     frame, and for those that draw: onto what, from what, and the picture's
 //     colour in five places.
@@ -74,11 +75,11 @@ std::string target() {
   about(GL_FRAMEBUFFER_ATTACHMENT_COLOR_ENCODING, &code);
   if (kind == GL_TEXTURE) about(GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_LAYER, &layer), about(GL_FRAMEBUFFER_ATTACHMENT_TEXTURE_NUM_VIEWS_OVR, &views);
   out += std::format(" ({} {}, {} bits{}{}{}{})", kind == GL_TEXTURE ? "texture" : "renderbuffer", name, bits, type == GL_FLOAT ? " float" : "",
-                     code == GL_SRGB ? " srgb" : "", views > 0 ? std::format(", {} eyes", views) : "", smooth ? ", smoothed" : "");
+                     code == GL_SRGB ? " srgb" : "", views > 1 ? std::format(", {} eyes", views) : "", smooth ? ", smoothed" : "");
   if (glCheckFramebufferStatus(GL_DRAW_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return out + " INCOMPLETE";
   if (smooth) return out;  // cannot be read
   GLuint own = 0;
-  if (views > 0) {  // nor can both eyes at once
+  if (views > 1) {  // nor can both eyes at once
     glGenFramebuffers(1, &own);
     glBindFramebuffer(GL_READ_FRAMEBUFFER, own);
     glFramebufferTextureLayer(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, static_cast<GLuint>(name), 0, 0);
@@ -217,8 +218,9 @@ void GL_APIENTRY complaint(GLenum, GLenum type, GLuint, GLenum, GLsizei, const G
   static std::mutex mutex;
   static std::set<std::string> told;
   if (type != GL_DEBUG_TYPE_ERROR || !words || asks) return;
+  const auto by = calls && !calls->empty() ? calls->back().substr(0, calls->back().find('(')) : std::string("?");
   std::lock_guard lock(mutex);
-  if (told.size() < 40 && told.insert(words).second) tell(std::format("The driver: {}", words));
+  if (told.size() < 40 && told.insert(by + words).second) tell(std::format("The driver about {}: {}", by, words));
 }
 std::array<struct sigaction, 2> others;  // SIGSEGV's and SIGBUS'
 void crashed(int signal, siginfo_t* info, void* raw) {
