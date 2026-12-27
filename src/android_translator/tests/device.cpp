@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // A device for the start tests, which run without Android: what the test game
-// (guest.cpp) uses of libmediandk.so, of libEGL.so and libGLESv3.so, and of the app's libvrapi.so and libopenxr_loader.so.
+// (guest.cpp) uses of libmediandk.so, of libEGL.so and libGLESv3.so, of the display's clock in libandroid.so, and of the
+// app's libvrapi.so and libopenxr_loader.so.
 // The linker sends the translator's dlopen and dlsym here. Buffers and texts lie above
 // 4 GiB, as on a phone, and a game's own file is read from another thread, as
 // Android does.
@@ -15,6 +16,7 @@
 #include <media/NdkMediaExtractor.h>
 #include <media/NdkMediaFormat.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -283,6 +285,37 @@ const std::map<std::string_view, void*>& loader() {
   return all;
 }
 
+// --- libandroid.so: a display that shows 72 pictures a second, and after a while 90 ---------
+using Shown = void (*)(std::int64_t, void*);
+struct { Shown call; void* data; } g_at_frame, g_at_rate;  // only the thread that listens to it comes here
+int g_rates = 0;
+void* own_looper(int) { return thing<void>(30); }
+void* own_choreographer() { return thing<void>(31); }
+void at_frame(void* c, Shown call, void* data) { if (c == own_choreographer()) g_at_frame = {call, data}; }
+void at_rate(void* c, Shown call, void* data) { if (c == own_choreographer()) g_at_rate = {call, data}; }
+int own_poll(int, int*, int*, void**) {
+  if (const auto one = std::exchange(g_at_frame, {}); one.call) {
+    constexpr std::int64_t step = 13'888'889;
+    timespec now{};
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    const auto shown = ((now.tv_sec * 1'000'000'000ll + now.tv_nsec) / step + 1) * step;
+    now = {shown / 1'000'000'000, shown % 1'000'000'000};
+    clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &now, nullptr);
+    one.call(shown, one.data);
+  } else if (g_at_rate.call && g_rates < 2) {
+    if (g_rates++) usleep(150'000);
+    g_at_rate.call(g_rates == 1 ? 13'888'889 : 11'111'111, g_at_rate.data);
+  } else usleep(100'000);
+  return -2;  // ALOOPER_POLL_CALLBACK
+}
+const std::map<std::string_view, void*>& display() {
+  static const std::map<std::string_view, void*> all{
+      {"ALooper_prepare", reinterpret_cast<void*>(own_looper)}, {"ALooper_pollOnce", reinterpret_cast<void*>(own_poll)},
+      {"AChoreographer_getInstance", reinterpret_cast<void*>(own_choreographer)}, {"AChoreographer_postFrameCallback64", reinterpret_cast<void*>(at_frame)},
+      {"AChoreographer_registerRefreshRateCallback", reinterpret_cast<void*>(at_rate)}};
+  return all;
+}
+
 // --- libEGL.so ----------------------------------------------------------------------------
 bool ours(EGLDisplay d, EGLSurface s) { return d == thing<void>(10) && s == thing<void>(11); }
 EGLBoolean next_frame(EGLDisplay d, EGLSurface s, EGLuint64KHR* out) { return *out = 0x500000007, ours(d, s); }
@@ -352,10 +385,11 @@ void* __wrap_dlopen(const char* name, int flags) {
   if (name && !std::strcmp(name, "libvrapi.so")) return const_cast<std::map<std::string_view, void*>*>(&headset());
   if (name && !std::strcmp(name, "libopenxr_loader.so")) return const_cast<std::map<std::string_view, void*>*>(&loader());
   if (name && !std::strcmp(name, "libGLESv3.so")) return const_cast<std::map<std::string_view, void*>*>(&driver());
+  if (name && !std::strcmp(name, "libandroid.so")) return const_cast<std::map<std::string_view, void*>*>(&display());
   return __real_dlopen(name, flags);
 }
 void* __wrap_dlsym(void* library, const char* name) {
-  if (library != &media() && library != &headset() && library != &loader() && library != &driver()) return __real_dlsym(library, name);
+  if (library != &media() && library != &headset() && library != &loader() && library != &driver() && library != &display()) return __real_dlsym(library, name);
   const auto& all = *static_cast<const std::map<std::string_view, void*>*>(library);
   const auto it = all.find(name);
   return it == all.end() ? nullptr : it->second;

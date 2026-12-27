@@ -139,6 +139,10 @@ int main(int argc, char** argv) try {
                            "AAsset_getBuffer", "AAsset_openFileDescriptor64", "AConfiguration_fromAssetManager",
                            "AConfiguration_getLanguage", "ANativeActivity_setWindowFormat", "ANativeActivity_finish"})
     find("libandroid.so", name);
+  // Google's frame pacing, in Unity: without them it starts by halves.
+  for (const auto* name : {"AChoreographer_getInstance", "AChoreographer_postFrameCallback", "AChoreographer_postFrameCallbackDelayed",
+                           "AChoreographer_registerRefreshRateCallback", "AChoreographer_unregisterRefreshRateCallback"})
+    find("libandroid.so", name);
   find("libc.so", "pthread_mutex_lock");
   if (!a32_host::platform_lookup(nullptr)) ++missing, std::cout << "no lookup of Meta's functions\n";
   // Unity 2020.3 gives the library up when one of these is missing.

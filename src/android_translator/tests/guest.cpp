@@ -5,7 +5,9 @@
 // in the log says how it went. start.cpp runs what needs no Android.
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+#include <android/choreographer.h>
 #include <android/log.h>
+#include <android/looper.h>
 #include <android/native_activity.h>
 #include <android/trace.h>
 #include <arpa/inet.h>
@@ -23,6 +25,7 @@
 #include <media/NdkMediaExtractor.h>
 #include <netdb.h>
 #include <poll.h>
+#include <pthread.h>
 #include <sched.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -412,6 +415,54 @@ void extensions_of_old() {
   CHECK(wrong() == 0x502);
 }
 
+// Google's frame pacing, which is in Unity, waits for the display's pictures and asks how many it shows. The one here
+// (device.cpp) shows 72 a second and then 90.
+struct Display {
+  AChoreographer* choreographer;
+  int64_t rates[4], shown[4];
+  long narrow;
+  int told, pictures;
+};
+int64_t monotonic() {
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1000000000ll + now.tv_nsec;
+}
+void* paced(void* p) {
+  auto& d = *static_cast<Display*>(p);
+  CHECK(!AChoreographer_getInstance());  // it needs a looper
+  ALooper_prepare(0);
+  d.choreographer = AChoreographer_getInstance();
+  CHECK(d.choreographer && d.choreographer == AChoreographer_getInstance());
+  if (!d.choreographer) return nullptr;
+  AChoreographer_registerRefreshRateCallback(d.choreographer, [](int64_t period, void* q) {
+    auto& e = *static_cast<Display*>(q);
+    if (e.told < 4) e.rates[e.told++] = period;
+  }, p);
+  static const AChoreographer_frameCallback64 next = [](int64_t at, void* q) {
+    auto& e = *static_cast<Display*>(q);
+    const int64_t ago = monotonic() - at;
+    CHECK(ago > -50000000 && ago < 200000000);
+    e.shown[e.pictures] = at;
+    if (++e.pictures < 4) AChoreographer_postFrameCallback64(e.choreographer, next, q);
+  };
+  AChoreographer_postFrameCallback64(d.choreographer, next, p);
+  const auto post = reinterpret_cast<void (*)(AChoreographer*, void (*)(long, void*), void*)>(dlsym(dlopen("libandroid.so", RTLD_NOW), "AChoreographer_postFrameCallback"));
+  CHECK(post);
+  if (post) post(d.choreographer, [](long at, void* q) { static_cast<Display*>(q)->narrow = at; }, p);
+  for (const int64_t start = monotonic(); (d.told < 2 || d.pictures < 4 || !d.narrow) && monotonic() - start < 3000000000ll;) ALooper_pollOnce(50, nullptr, nullptr, nullptr);
+  return nullptr;
+}
+void choreographer() {
+  Display d{};
+  pthread_t thread;
+  const auto start = monotonic();
+  CHECK(!pthread_create(&thread, nullptr, paced, &d) && !pthread_join(thread, nullptr));
+  CHECK(d.told == 2 && d.rates[0] == 13888889 && d.rates[1] == 11111111);
+  CHECK(d.pictures == 4 && d.shown[1] > d.shown[0] && d.shown[2] > d.shown[1] && d.shown[3] > d.shown[2]);
+  CHECK(static_cast<uint32_t>(d.narrow) - static_cast<uint32_t>(start) < 3000000000u);  // the lower half of such a time
+}
+
 // When a frame was drawn and shown: phones announce it, and Unity 2020 asks. The answers are tests/device.cpp's.
 void frame_times() {
   auto* const library = dlopen("libEGL.so", RTLD_NOW);
@@ -554,6 +605,6 @@ extern "C" __attribute__((visibility("default"))) void ANativeActivity_onCreate(
   SAY("a file of its own functions"), own_file();
   SAY("media"), media(home);
   if (activity->env) SAY("references"), references(activity->env);
-  else SAY("headset"), headset(), SAY("uncleared"), uncleared(), SAY("extensions of old"), extensions_of_old(), SAY("frame times"), frame_times();  // start.cpp's
+  else SAY("headset"), headset(), SAY("uncleared"), uncleared(), SAY("extensions of old"), extensions_of_old(), SAY("choreographer"), choreographer(), SAY("frame times"), frame_times();  // start.cpp's
   SAY("%d checks held, %d did not", g_right, g_wrong);
 }

@@ -15,6 +15,7 @@ namespace {
 std::atomic<std::int64_t> notified_period{0}, display_phase{0};
 std::int64_t display_period() { return xr::display_timing_state().period.load(); }
 std::atomic<bool> rephase_pending{false};
+std::atomic<void (*)()> start_timing{nullptr};
 // The phase only places the vsync grid: a predicted display time can lie many
 // periods ahead (an unpaced runtime predicts one period per submitted frame),
 // and a frame callback still runs at the next vsync, never later.
@@ -81,6 +82,7 @@ void refresh_call(std::weak_ptr<Choreographer> weak, std::pair<GuestAddr, GuestA
   thread.call(key.first, {static_cast<std::uint64_t>(period), key.second});
 }
 }  // namespace
+void on_first_choreographer(void (*start)()) { start_timing = start; }
 void display_vsync(std::int64_t time, std::int64_t period) {
   if (time < 0 || period < 1000000 || period > 1000000000) return;
   bool rephase = false;
@@ -128,6 +130,7 @@ Choreographer* instance() {
   if (!local().ptr) {
     auto l = pin_looper(thread_looper());
     if (!l) return nullptr;
+    if (const auto start = start_timing.exchange(nullptr)) start();
     local().ptr = choreographers().create(l);
     std::lock_guard lock(all_mutex);
     all.push_back(choreographers().get(local().ptr));

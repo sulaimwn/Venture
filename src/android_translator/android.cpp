@@ -92,6 +92,7 @@ void register_android() {
                                                  static_cast<std::int32_t>(c.x(3))) : -22);
   });
   register_native_activity(*lib);
+  register_display(*lib);
   add(*lib, "ASensorManager_getInstance", [](CallContext& c) { c.return_x(sensor_manager); });
   add(*lib, "ASensorManager_createEventQueue", [](CallContext& c) { c.return_x(sensor_queue); });
   add(*lib, "ASensorManager_getSensorList", [](CallContext& c) {

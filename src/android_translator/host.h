@@ -24,6 +24,7 @@ void register_more();       // what else 32-bit libraries call, in the libraries
 // The 32-bit address of `find`, the app's own void* (*)(const char* name) for Meta's Platform SDK.
 std::uint32_t platform_lookup(void* find);
 void register_native_activity(HleLibrary&);  // the rest of libandroid.so: loopers, assets, input, NativeActivity
+void register_display(HleLibrary&);  // libandroid.so's choreographer, by the phone's display
 void register_media(HleLibrary&);  // the functions of libmediandk.so
 void listen_to_driver();  // in a context that has become the thread's: developer options for what it draws (driver_log.cpp)
 
