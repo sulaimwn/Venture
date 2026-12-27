@@ -4,6 +4,8 @@
 #include "core/address_space.h"
 #include "core/low_address_space.h"
 #include "core/process.h"
+#include "common/log.h"
+#include <atomic>
 #include <map>
 #include <limits>
 
@@ -187,10 +189,18 @@ jobject object(std::uint32_t token) {
 }
 void delete_reference(std::uint32_t token, jobjectRefType kind) {
   if (!token) return;
-  std::shared_ptr<Reference> pin;
-  auto& ref = resolve(token, pin);
-  if (ref.kind != kind) throw std::invalid_argument("JNI reference deletion kind mismatch");
-  if (kind == JNILocalRefType) env_no_attach()->DeleteLocalRef(ref.value);
+  // ART only logs a reference that is gone, or of another kind than the
+  // function deletes, and throws nothing: games have such mistakes.
+  const auto ref = registry().resolve(Token32<Reference>{token});
+  if (!ref || ref->kind != kind) {
+    constexpr const char* names[]{"gone", "a local one", "a global one", "a weak global one"};
+    static std::atomic<int> reports{0};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 8)
+      log::warn("jni", "The guest deletes the reference {:#x}, {}, as {}; ignored as on Android", token,
+                names[ref ? ref->kind : JNIInvalidRefType], names[kind]);
+    return;
+  }
+  if (kind == JNILocalRefType) env_no_attach()->DeleteLocalRef(ref->value);
   registry().erase(Token32<Reference>{token});
 }
 std::uint32_t method(jmethodID value) { return id_token<jmethodID, Method>(value, methods); }
