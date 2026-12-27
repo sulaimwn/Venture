@@ -14,6 +14,7 @@
 #include "core/a32_abi.h"
 #include "common/log.h"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <thread>
 #include <cstring>
@@ -759,8 +760,12 @@ Library* Linker::open_impl(std::string_view name, int flags, bool backing, const
     // An absent requested library is an expected probe result (bionic logs
     // nothing); a missing dependency of a library that exists stays an error.
     last_error_absent() = !root && dynamic_cast<const LibraryNotFound*>(&e);
-    if (last_error_absent()) log::warn("linker", "{}", last_error());
-    else log::error("linker", "{}", last_error());
+    // Mono looks for code translated beforehand beside each of its files, in two places. Games for phones have none:
+    // hundreds of lines that hide the others. Once is enough.
+    static std::atomic<bool> told{false};
+    if (!last_error_absent()) log::error("linker", "{}", last_error());
+    else if (!name.ends_with(".dll.so") && !name.ends_with(".exe.so")) log::warn("linker", "{}", last_error());
+    else if (!told.exchange(true)) log::info("linker", "Mono finds no code translated beforehand, as usual: {}", name);
     // Roll back every newly introduced object after a failed load; retain previously live images.
     std::set<Library*> removed;
     for (std::size_t i = initial_count; i < s.libraries.size(); ++i) removed.insert(s.libraries[i].get());
