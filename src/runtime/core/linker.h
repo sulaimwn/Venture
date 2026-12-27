@@ -77,6 +77,12 @@ class HleLibrary final : public Library {
   using CopyFactory = std::function<std::shared_ptr<HleLibrary>(const HleLibrary& slot, const std::string& soname)>;
   void set_copy_factory(CopyFactory factory) { copy_factory_ = std::move(factory); }
   const CopyFactory& copy_factory() const { return copy_factory_; }
+  // The beginnings of the names that are this library's own API. One that is
+  // missing here stays missing: the game's own copy of the library, which backs
+  // the slot with its other names (the C++ runtime linked into it), would answer
+  // without ever having been started. Set before loading.
+  void set_api(std::vector<std::string> beginnings) { api_ = std::move(beginnings); }
+  bool is_api(std::string_view name) const;
   bool is_function(std::string_view name) const;
   GuestAddr hle_symbol(std::string_view name) const;
   // As hle_symbol, but 0 for an A32 export without an ABI adapter: absent to
@@ -97,6 +103,7 @@ class HleLibrary final : public Library {
   std::shared_ptr<Impl> impl_;
   std::vector<std::string> aliases_;
   std::vector<std::string> identity_;
+  std::vector<std::string> api_;
   CopyFactory copy_factory_;
 };
 

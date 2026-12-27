@@ -52,6 +52,9 @@ void HleLibrary::add_data(std::string_view name, GuestAddr address) {
   impl_->functions.erase(std::string(name));
   if (auto it = impl_->absent.find(name); it != impl_->absent.end()) impl_->absent.erase(it);
 }
+bool HleLibrary::is_api(std::string_view name) const {
+  return std::ranges::any_of(api_, [&](const std::string& beginning) { return name.starts_with(beginning); });
+}
 bool HleLibrary::is_function(std::string_view name) const {
   std::lock_guard lock(impl_->mutex); return impl_->functions.contains(name);
 }
@@ -82,6 +85,7 @@ GuestAddr HleLibrary::callable_symbol(std::string_view name) const {
 GuestAddr HleLibrary::find_symbol(std::string_view name, std::string_view version) const {
   std::lock_guard lock(linker_lifecycle_mutex());
   if (auto address = hle_symbol(name)) return address;
+  if (is_api(name)) return 0;
   if (!mapped_image()) Linker::get().activate_backing(const_cast<HleLibrary*>(this), name, version);
   auto image = backing(); return image ? image->find_symbol(name, version) : 0;
 }
@@ -196,7 +200,7 @@ std::string guest_library_path(std::string_view name, const std::filesystem::pat
   return config.guest_native_lib_dir() + "/" + std::string(base);
 }
 bool backing_exports(State& s, HleLibrary* slot, std::string_view name, std::string_view version) {
-  if (slot->mapped_image() || slot->hle_symbol(name)) return false;
+  if (slot->mapped_image() || slot->hle_symbol(name) || slot->is_api(name)) return false;
   auto [file, added_file] = s.backing_files.try_emplace(slot);
   if (added_file) file->second = library_file(s, slot->soname(), slot->soname());
   const auto& path = file->second;
@@ -309,7 +313,7 @@ Definition lookup_one(Library* lib, std::string_view name, std::string_view vers
     // Registered APIs override the backing, including its own relocations.
     if (registered)
       if (auto address = hide_absent ? hle->callable_symbol(name) : hle->hle_symbol(name)) return {lib, nullptr, address};
-    if (!hle->mapped_image()) return {};
+    if (!hle->mapped_image() || hle->is_api(name)) return {};
   }
   if (auto* image = lib->mapped_image()) {
     auto* symbol = image->lookup(name, version);
@@ -498,11 +502,13 @@ Definition resolve_arm_import(State& s, elf::Image& image, const std::vector<Lib
                               const elf::Sym& symbol, std::string_view name, std::string_view version) {
   Definition def;
   // A TLS symbol's value is its offset in the defining module's block.
-  if (symbol.shndx && ((symbol.info >> 4) == 0 || (symbol.other & 3) == 2 || (symbol.other & 3) == 3))
-    def = {image.owner, &symbol, (symbol.info & 15) == 6 || symbol.shndx == 0xfff1 ? symbol.value : image.load_bias + symbol.value};
+  const Definition own{image.owner, &symbol, (symbol.info & 15) == 6 || symbol.shndx == 0xfff1 ? symbol.value : image.load_bias + symbol.value};
+  if (symbol.shndx && ((symbol.info >> 4) == 0 || (symbol.other & 3) == 2 || (symbol.other & 3) == 3)) def = own;
   // A strong import of an A32 export without an adapter binds its ABI trap,
   // as A64 binds an unimplemented import's stub; a weak one stays null.
   else def = resolve(s, &image, group, name, version, false, true, (symbol.info >> 4) == 2);
+  // What a slot keeps from others (HleLibrary::set_api) its backing still finds in itself.
+  if (!def.library && !def.address && symbol.shndx) def = own;
   if (def.symbol && (def.symbol->info & 15) == 10)
     throw std::runtime_error("ARM32 IFUNC symbol is not implemented: " + std::string(name));
   // OBJECT imports require actual data storage, even if a provider mistakenly

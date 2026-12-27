@@ -279,6 +279,38 @@ TEST_CASE("ELF32 HLE backing preserves Thumb exports, precedence and unload") {
   CHECK(slot->find_symbol("guest_only") == 0);
   CHECK(slot->find_symbol("fixture_object") == 0x12500);
 }
+TEST_CASE("ELF32 HLE slot leaves only what is not its own API to the game's copy") {
+  Inspection inspect;
+  auto provider = std::make_shared<HleLibrary>("liba32-fixture-hle.so");
+  provider->add_function("fixture_import", 0x12380);
+  provider->add_data("fixture_object", 0x12400);
+  Linker::get().register_hle_library(provider);
+  Fixture f("liba32-api-slot.so");
+  f.put(0x500 + 2 * sizeof(elf::Sym32), elf::Sym32{f.name("api_later"), 0x1a1, 4, 0x12, 0, 1});
+  f.put(0x500 + 4 * sizeof(elf::Sym32), elf::Sym32{f.name("runtime_only"), 0x191, 8, 0x12, 0, 1});
+  f.write();
+  auto slot = std::make_shared<HleLibrary>("liba32-api-slot.so");
+  slot->add_function("api_known", 0x123a1);
+  slot->add_function("Java_fixture_thumb", 0x123a1);
+  slot->add_data("fixture_object", 0x12500);
+  slot->set_api({"api_"});
+  Linker::get().register_hle_library(slot);
+  REQUIRE(Linker::get().open(f.path.string(), kRtldNow, nullptr) == slot.get());
+  CHECK(slot->find_symbol("api_known") == 0x123a1);
+  CHECK(Linker::get().symbol(slot.get(), "api_later") == 0);
+  CHECK_FALSE(Linker::get().take_error().empty());
+  CHECK(slot->find_symbol("api_later") == 0);
+  CHECK(slot->map_size == 0);
+  // Its other names still come from the copy, and that opens no way to the API.
+  REQUIRE(slot->find_symbol("runtime_only", "ARM_2") != 0);
+  REQUIRE(slot->map_size != 0);
+  CHECK(slot->find_symbol("api_later") == 0);
+  CHECK(Linker::get().symbol(slot.get(), "api_later") == 0);
+  CHECK(slot->find_symbol("api_known") == 0x123a1);
+  // The copy itself still reaches its own.
+  CHECK(*g2h<std::uint32_t>(slot->load_bias + 0x918) == slot->load_bias + 0x1a1);
+  CHECK(Linker::get().close(slot.get()) == 0);
+}
 TEST_CASE("APK slice selection prefers arm64 and confirms extracted ELF e_machine") {
   const auto previous = process_config();
   struct Restore { ProcessConfig c; ~Restore() { process_config() = c; } } restore{previous};
